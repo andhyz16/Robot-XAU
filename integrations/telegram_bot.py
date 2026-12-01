@@ -262,13 +262,13 @@ class TelegramBotController:
         text = (
             "📈 <b>REKAP PERFORMA TRADING MT5</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            "📅 <b>Hari Ini (UTC):</b>\n"
+            "📅 <b>Hari Ini:</b>\n"
             f"• Total Trade : <b>{t['trades']}</b> (Win {t['wins']} / Loss {t['losses']})\n"
-            f"• Win Rate : <b>{t['win_rate_pct']}%</b>\n"
+            f"• Win Rate : <b>{t['win_rate_pct']}%</b> | Profit Factor : <b>{t.get('profit_factor', 0)}</b>\n"
             f"• Net P&amp;L : {t_ico} <b>{t['net_pnl']:+,.2f} {cur}</b>\n\n"
             "🗓 <b>7 Hari Terakhir:</b>\n"
             f"• Total Trade : <b>{w['trades']}</b> (Win {w['wins']} / Loss {w['losses']})\n"
-            f"• Win Rate : <b>{w['win_rate_pct']}%</b>\n"
+            f"• Win Rate : <b>{w['win_rate_pct']}%</b> | Profit Factor : <b>{w.get('profit_factor', 0)}</b>\n"
             f"• Net P&amp;L : {w_ico} <b>{w['net_pnl']:+,.2f} {cur}</b>"
         )
         self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())

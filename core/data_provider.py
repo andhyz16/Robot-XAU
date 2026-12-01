@@ -431,18 +431,23 @@ class MarketDataProvider:
 
         mt5 = self._mt5_module
         now_utc = datetime.now(timezone.utc)
-        today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        # Add +24h upper buffer because MT5 history_deals_get filters by broker server time (e.g. UTC+2/UTC+3)
+        query_end = now_utc + timedelta(hours=24)
+        today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=4)
         week_start = now_utc - timedelta(days=7)
 
         def _summarize(dt_from: datetime) -> Dict[str, object]:
-            deals = mt5.history_deals_get(dt_from, now_utc) or []
+            deals = mt5.history_deals_get(dt_from, query_end) or []
             wins = 0
             losses = 0
+            gross_profit = 0.0
+            gross_loss = 0.0
             net_pnl = 0.0
             for d in deals:
-                # DEAL_ENTRY_OUT (1) or DEAL_ENTRY_INOUT (2) represent closed trades
+                # Only count actual BUY/SELL closed deals (type 0/1; entry OUT=1, INOUT=2, OUT_BY=3)
+                deal_type = int(getattr(d, "type", -1))
                 entry_type = int(getattr(d, "entry", -1))
-                if entry_type not in (1, 2):
+                if deal_type not in (0, 1) or entry_type not in (1, 2, 3):
                     continue
                 pnl = (
                     float(getattr(d, "profit", 0.0))
@@ -452,15 +457,19 @@ class MarketDataProvider:
                 net_pnl += pnl
                 if pnl >= 0:
                     wins += 1
+                    gross_profit += pnl
                 else:
                     losses += 1
+                    gross_loss += abs(pnl)
             total = wins + losses
             win_rate = round((wins / total) * 100.0, 1) if total > 0 else 0.0
+            pf = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (99.0 if gross_profit > 0 else 0.0)
             return {
                 "trades": total,
                 "wins": wins,
                 "losses": losses,
                 "win_rate_pct": win_rate,
+                "profit_factor": pf,
                 "net_pnl": round(net_pnl, 2),
             }
 
