@@ -220,3 +220,69 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
         api_key="test-key-123",
     )
     assert exec_res["status"] == "recorded"
+
+
+def test_telegram_interactive_bot_menu_and_security(tmp_path: Path) -> None:
+    from integrations.telegram_bot import TELEGRAM_MENU_COMMANDS, TelegramBotController
+
+    cfg = _make_test_config(tmp_path)
+    cfg.telegram_enabled = True
+    cfg.telegram_bot_token = "123456:TESTTOKEN"
+    cfg.telegram_chat_id = "999888777"
+
+    orch = GoldTradingOrchestrator(cfg)
+    orch.run_single_scan(offline_demo=True, notify=False)
+
+    sent_calls = []
+
+    class _DummyResp:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "result": True}
+
+    def _fake_post(url, json=None, timeout=10):
+        sent_calls.append((url, json))
+        return _DummyResp()
+
+    bot = TelegramBotController(cfg, orch, offline_demo=True, http_post=_fake_post)
+
+    # 1. Native Telegram Menu registration (setMyCommands)
+    assert bot.register_menu_commands() is True
+    assert sent_calls[-1][0].endswith("/setMyCommands")
+    assert len(sent_calls[-1][1]["commands"]) == len(TELEGRAM_MENU_COMMANDS)
+
+    # 2. Reject unauthorized chat_id
+    unauth = bot.handle_update({"message": {"chat": {"id": 111222333}, "text": "/pause"}})
+    assert unauth is False
+    assert orch.auto_trade_paused is False
+
+    # 3. Authorized /menu sends inline keyboard
+    ok_menu = bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "/menu"}})
+    assert ok_menu is True
+    assert "inline_keyboard" in sent_calls[-1][1]["reply_markup"]
+
+    # 4. Authorized /pause disables MT5 auto_trade_allowed immediately in Common JSON
+    ok_pause = bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "/pause"}})
+    assert ok_pause is True
+    assert orch.auto_trade_paused is True
+    mt5_payload = orch.store.get_latest_mt5_payload()
+    assert mt5_payload is not None and mt5_payload["auto_trade_allowed"] == 0
+
+    # 5. Inline callback toggle_robot works and /resume re-enables
+    ok_cb = bot.handle_update(
+        {
+            "callback_query": {
+                "id": "cb1",
+                "data": "toggle_robot:sentiment",
+                "message": {"chat": {"id": 999888777}},
+            }
+        }
+    )
+    assert ok_cb is True
+    assert orch.enabled_robots["sentiment"] is False
+
+    ok_resume = bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "/resume"}})
+    assert ok_resume is True
+    assert orch.auto_trade_paused is False
+

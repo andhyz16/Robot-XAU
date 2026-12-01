@@ -133,6 +133,15 @@ class TelegramNotifier:
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
+            "reply_markup": {
+                "inline_keyboard": [
+                    [
+                        {"text": "🔍 Scan Ulang", "callback_data": "cmd:scan"},
+                        {"text": "💰 Saldo MT5", "callback_data": "cmd:mt5"},
+                        {"text": "📋 Menu", "callback_data": "cmd:menu"},
+                    ]
+                ]
+            },
         }
         try:
             resp = requests.post(url, json=payload, timeout=10)

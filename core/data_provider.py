@@ -380,6 +380,99 @@ class MarketDataProvider:
             intermarket=intermarket,
         )
 
+    def get_mt5_account_summary(self) -> Dict[str, object]:
+        """Fetch live MT5 account balance, equity, margin, and open positions."""
+        if not self._try_connect_mt5():
+            return {"connected": False, "reason": "MT5 lokal tidak terhubung."}
+
+        mt5 = self._mt5_module
+        acct = mt5.account_info()
+        if acct is None:
+            return {"connected": False, "reason": "Gagal membaca info akun MT5."}
+
+        positions_raw = mt5.positions_get() or []
+        positions = []
+        floating_total = 0.0
+        for p in positions_raw:
+            pnl = float(getattr(p, "profit", 0.0)) + float(getattr(p, "swap", 0.0))
+            floating_total += pnl
+            ptype = "BUY" if int(getattr(p, "type", 0)) == 0 else "SELL"
+            positions.append(
+                {
+                    "ticket": int(p.ticket),
+                    "symbol": str(p.symbol),
+                    "type": ptype,
+                    "volume": float(p.volume),
+                    "open_price": round(float(p.price_open), 2),
+                    "current_price": round(float(p.price_current), 2),
+                    "sl": round(float(p.sl), 2),
+                    "tp": round(float(p.tp), 2),
+                    "profit": round(pnl, 2),
+                    "magic": int(getattr(p, "magic", 0)),
+                }
+            )
+
+        return {
+            "connected": True,
+            "server": str(getattr(acct, "server", "")),
+            "currency": str(getattr(acct, "currency", "USD")),
+            "balance": round(float(acct.balance), 2),
+            "equity": round(float(acct.equity), 2),
+            "margin_free": round(float(acct.margin_free), 2),
+            "floating_pnl": round(floating_total, 2),
+            "open_count": len(positions),
+            "positions": positions,
+        }
+
+    def get_mt5_trade_recap(self) -> Dict[str, object]:
+        """Compute today's and last 7 days' closed trade stats from MT5 deal history."""
+        if not self._try_connect_mt5():
+            return {"connected": False, "reason": "MT5 lokal tidak terhubung."}
+
+        mt5 = self._mt5_module
+        now_utc = datetime.now(timezone.utc)
+        today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        week_start = now_utc - timedelta(days=7)
+
+        def _summarize(dt_from: datetime) -> Dict[str, object]:
+            deals = mt5.history_deals_get(dt_from, now_utc) or []
+            wins = 0
+            losses = 0
+            net_pnl = 0.0
+            for d in deals:
+                # DEAL_ENTRY_OUT (1) or DEAL_ENTRY_INOUT (2) represent closed trades
+                entry_type = int(getattr(d, "entry", -1))
+                if entry_type not in (1, 2):
+                    continue
+                pnl = (
+                    float(getattr(d, "profit", 0.0))
+                    + float(getattr(d, "swap", 0.0))
+                    + float(getattr(d, "commission", 0.0))
+                )
+                net_pnl += pnl
+                if pnl >= 0:
+                    wins += 1
+                else:
+                    losses += 1
+            total = wins + losses
+            win_rate = round((wins / total) * 100.0, 1) if total > 0 else 0.0
+            return {
+                "trades": total,
+                "wins": wins,
+                "losses": losses,
+                "win_rate_pct": win_rate,
+                "net_pnl": round(net_pnl, 2),
+            }
+
+        acct = mt5.account_info()
+        currency = str(getattr(acct, "currency", "USD")) if acct is not None else "USD"
+        return {
+            "connected": True,
+            "currency": currency,
+            "today": _summarize(today_start),
+            "last_7d": _summarize(week_start),
+        }
+
     def shutdown(self) -> None:
         if self._mt5_connected and self._mt5_module is not None:
             try:

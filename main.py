@@ -20,6 +20,7 @@ from core.models import Direction, TradeSignal
 from engine.consensus import ConsensusEngine
 from integrations.bridge_server import create_bridge_app
 from integrations.signal_store import SignalStore
+from integrations.telegram_bot import TelegramBotController
 from integrations.telegram_notifier import TelegramNotifier
 from robots.base import BaseRobot
 from robots.fundamental_robot import FundamentalRobot
@@ -61,6 +62,7 @@ class GoldTradingOrchestrator:
         self.telegram = TelegramNotifier(config)
 
         self._scan_lock = threading.Lock()
+        self.auto_trade_paused: bool = False
         self.last_signal: Optional[TradeSignal] = None
         self.last_candles: List[Dict[str, Any]] = []
         self._train_state: Dict[str, Any] = {"running": False, "error": None, "last_result": None}
@@ -101,6 +103,12 @@ class GoldTradingOrchestrator:
                 votes.append(vote)
 
             signal = self.consensus.aggregate(context, votes)
+            if self.auto_trade_paused:
+                signal.auto_trade_allowed = False
+                pause_note = "Auto-Trade di-PAUSE manual via Telegram"
+                signal.blocked_reason = (
+                    f"{pause_note} | {signal.blocked_reason}" if signal.blocked_reason else pause_note
+                )
             self.last_signal = signal
             self.store.save_signal(signal)
 
@@ -151,22 +159,72 @@ class GoldTradingOrchestrator:
             },
         }
 
-    def start_async_training(self, offline_demo: bool = False) -> Dict[str, Any]:
+    def set_auto_trade_paused(self, paused: bool) -> Dict[str, Any]:
+        self.auto_trade_paused = bool(paused)
+        if self.last_signal is not None:
+            if self.auto_trade_paused:
+                self.last_signal.auto_trade_allowed = False
+                pause_note = "Auto-Trade di-PAUSE manual via Telegram"
+                if pause_note not in self.last_signal.blocked_reason:
+                    self.last_signal.blocked_reason = (
+                        f"{pause_note} | {self.last_signal.blocked_reason}"
+                        if self.last_signal.blocked_reason
+                        else pause_note
+                    )
+            else:
+                self.last_signal.blocked_reason = self.last_signal.blocked_reason.replace(
+                    "Auto-Trade di-PAUSE manual via Telegram | ", ""
+                ).replace("Auto-Trade di-PAUSE manual via Telegram", "")
+            self.store.save_signal(self.last_signal)
+        return {"auto_trade_paused": self.auto_trade_paused}
+
+    def toggle_robot(self, robot_name: str) -> Dict[str, Any]:
+        if robot_name in self.enabled_robots:
+            # Keep at least 1 robot enabled
+            currently_on = [k for k, v in self.enabled_robots.items() if v]
+            if self.enabled_robots[robot_name] and len(currently_on) <= 1:
+                return {"toggled": False, "enabled": True}
+            self.enabled_robots[robot_name] = not self.enabled_robots[robot_name]
+            return {"toggled": True, "enabled": self.enabled_robots[robot_name]}
+        return {"toggled": False}
+
+    def get_mt5_summary(self) -> Dict[str, Any]:
+        return self.data_provider.get_mt5_account_summary()
+
+    def get_mt5_recap(self) -> Dict[str, Any]:
+        return self.data_provider.get_mt5_trade_recap()
+
+    def get_news_summary(self) -> Dict[str, Any]:
+        if self.last_signal is not None:
+            for v in self.last_signal.votes:
+                if v.robot_name == "fundamental":
+                    return dict(v.details or {})
+        return {"imminent_high_impact": [], "upcoming_6h": [], "recent_surprises": []}
+
+    def start_async_training(
+        self,
+        offline_demo: bool = False,
+        on_complete: Any = None,
+    ) -> Dict[str, Any]:
         if self._train_state["running"]:
             return {"started": False, "message": "Training Neural Network sedang berjalan..."}
 
         def _worker() -> None:
             self._train_state = {"running": True, "error": None, "last_result": None}
             try:
-                res = self.train_model(bars=2000, epochs=22, offline_demo=offline_demo)
+                res = self.train_model(bars=6000, epochs=28, offline_demo=offline_demo)
                 self._train_state = {"running": False, "error": None, "last_result": res}
                 self.run_single_scan(offline_demo=offline_demo, notify=False)
+                if callable(on_complete):
+                    on_complete(res, None)
             except Exception as exc:
                 logger.exception("Async training failed: %s", exc)
                 self._train_state = {"running": False, "error": str(exc), "last_result": None}
+                if callable(on_complete):
+                    on_complete(None, str(exc))
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"started": True, "message": "Training PyTorch HybridGoldNet dimulai di background."}
+        return {"started": True, "message": "Training AI Ensemble (PyTorch + GBDT) dimulai di background."}
 
     def send_latest_telegram(self) -> Dict[str, Any]:
         if self.last_signal is None:
@@ -273,6 +331,14 @@ def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = 
     worker = threading.Thread(target=_scanner_loop, daemon=True)
     worker.start()
 
+    tg_bot = TelegramBotController(
+        config=orchestrator.config,
+        orchestrator=orchestrator,
+        offline_demo=offline_demo,
+    )
+    if tg_bot.start_background():
+        logger.info("Telegram Interactive Menu Bot AKTIF (kirim /menu di Telegram HP Anda)")
+
     app = create_bridge_app(
         config=orchestrator.config,
         store=orchestrator.store,
@@ -298,6 +364,7 @@ def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = 
         )
     finally:
         stop_event.set()
+        tg_bot.stop()
         orchestrator.close()
 
 
