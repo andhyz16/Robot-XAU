@@ -72,7 +72,7 @@ input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk 
 input double              InpMaxLot           = 0.05;    // Batas maksimal lot pengaman (Cent 1000 USC: 0.02-0.05)
 input double              InpMaxDailyLossPct  = 5.0;     // Stop Auto-Trade jika rugi harian >= % ini
 
-input group "=== 5. Breakeven & Trailing Stop (Pips & Points) ==="
+input group "=== 5. Breakeven, Trailing & TP Runner (Pips & Points) ==="
 input bool                InpUseBreakeven     = false;   // Pindahkan SL ke Breakeven terpisah (Opsional)
 input double              InpBeTriggerPips    = 120.0;   // Profit minimal (pip) untuk aktivasi BE
 input double              InpBeLockPips       = 10.0;    // Kunci profit (pip) saat BE aktif
@@ -80,6 +80,11 @@ input bool                InpUseTrailingStop  = true;    // Trailing On/Off
 input double              InpTrailFromPips    = 160.0;   // Trailing From, pip (160 pip = $16.00)
 input double              InpTrailDistPips    = 160.0;   // Trailing Distance, pip (160 pip = $16.00)
 input double              InpTrailStepPoints  = 5.0;     // Trailing Step, point (minimal geser SL)
+input bool                InpUseTpExtension   = true;    // Aktifkan TP Runner (Geser TP maju saat dekat TP)
+input double              InpTpExtTriggerPips = 30.0;    // Jarak sisa ke TP (pip) untuk memicu geser TP
+input double              InpTpExtStepPips    = 150.0;   // Tambahan jarak TP maju (pip) tiap ekstensi (+$15)
+input double              InpTpExtLockPips    = 80.0;    // Tarik SL mengunci profit di belakang harga (pip)
+input int                 InpMaxTpExtensions  = 3;       // Maksimal kali geser TP per trade (0 = tanpa batas)
 
 input group "=== 6. Identitas & Tampilan ==="
 input ulong               InpMagicNumber      = 20260601;
@@ -93,6 +98,8 @@ string g_lastTradedSignalId = "";
 string g_lastAlertSignalId  = "";
 string g_lastChannelUsed    = "NONE";
 string g_lastStatusMsg      = "Menunggu sinyal dari Python...";
+ulong  g_lastExtTicket      = 0;
+int    g_lastExtCount       = 0;
 
 struct SignalData
 {
@@ -481,18 +488,19 @@ bool IsWithinTradingHours()
 }
 
 //+------------------------------------------------------------------+
-//| Active Position Management: Breakeven & Smooth Pip Trailing Stop |
+//| Active Position Management: BE, Trailing Stop & TP Runner        |
 //+------------------------------------------------------------------+
 void ManageOpenPositions()
 {
-   if(!InpUseBreakeven && !InpUseTrailingStop) return;
+   if(!InpUseBreakeven && !InpUseTrailingStop && !InpUseTpExtension) return;
 
-   double point   = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-   double pipSize = GetPipSize();
-   int    digits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
-   double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double ask     = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double minStep = MathMax(1.0, InpTrailStepPoints) * point;
+   double point       = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double pipSize     = GetPipSize();
+   int    digits      = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double bid         = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask         = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double minStep     = MathMax(1.0, InpTrailStepPoints) * point;
+   double brokerStop  = MathMax(15.0, (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) + 5.0) * point;
 
    for(int i = 0; i < PositionsTotal(); i++)
    {
@@ -506,6 +514,14 @@ void ManageOpenPositions()
       double curSL = PositionGetDouble(POSITION_SL);
       double curTP = PositionGetDouble(POSITION_TP);
       double newSL = curSL;
+      double newTP = curTP;
+      bool   tpExtended = false;
+
+      if(ticket != g_lastExtTicket)
+      {
+         g_lastExtTicket = ticket;
+         g_lastExtCount  = 0;
+      }
 
       if(ptype == POSITION_TYPE_BUY)
       {
@@ -522,8 +538,43 @@ void ManageOpenPositions()
             if(trailSL > newSL)
                newSL = trailSL;
          }
-         if(newSL > curSL + minStep && newSL < bid - 10 * point)
-            g_trade.PositionModify(ticket, newSL, curTP);
+
+         // Dynamic TP Runner: extend TP further & lock profit tighter with SL
+         if(InpUseTpExtension && curTP > openP && bid > openP &&
+            (InpMaxTpExtensions == 0 || g_lastExtCount < InpMaxTpExtensions))
+         {
+            double distToTpPips = (curTP - bid) / pipSize;
+            if(distToTpPips <= InpTpExtTriggerPips)
+            {
+               double candidateTP = NormalizeDouble(curTP + InpTpExtStepPips * pipSize, digits);
+               double lockSL      = NormalizeDouble(bid - InpTpExtLockPips * pipSize, digits);
+               double minProfitSL = NormalizeDouble(openP + 10.0 * pipSize, digits);
+               if(lockSL < minProfitSL) lockSL = minProfitSL;
+               if(lockSL < bid - brokerStop && lockSL > newSL)
+                  newSL = lockSL;
+               if(candidateTP > bid + brokerStop)
+               {
+                  newTP      = candidateTP;
+                  tpExtended = true;
+               }
+            }
+         }
+
+         bool slChanged = (newSL > curSL + minStep && newSL < bid - brokerStop);
+         if(tpExtended || slChanged)
+         {
+            double finalSL = slChanged ? newSL : curSL;
+            double finalTP = tpExtended ? newTP : curTP;
+            if(g_trade.PositionModify(ticket, finalSL, finalTP))
+            {
+               if(tpExtended)
+               {
+                  g_lastExtCount++;
+                  g_lastStatusMsg = StringFormat("TP RUNNER #%d: TP->%.2f | SL kunci->%.2f", g_lastExtCount, finalTP, finalSL);
+                  Print(g_lastStatusMsg);
+               }
+            }
+         }
       }
       else if(ptype == POSITION_TYPE_SELL)
       {
@@ -540,8 +591,43 @@ void ManageOpenPositions()
             if(newSL == 0.0 || trailSL < newSL)
                newSL = trailSL;
          }
-         if((curSL == 0.0 || newSL < curSL - minStep) && newSL > ask + 10 * point)
-            g_trade.PositionModify(ticket, newSL, curTP);
+
+         // Dynamic TP Runner: extend TP further down & lock profit tighter with SL
+         if(InpUseTpExtension && curTP > 0.0 && curTP < openP && ask < openP &&
+            (InpMaxTpExtensions == 0 || g_lastExtCount < InpMaxTpExtensions))
+         {
+            double distToTpPips = (ask - curTP) / pipSize;
+            if(distToTpPips <= InpTpExtTriggerPips)
+            {
+               double candidateTP = NormalizeDouble(curTP - InpTpExtStepPips * pipSize, digits);
+               double lockSL      = NormalizeDouble(ask + InpTpExtLockPips * pipSize, digits);
+               double minProfitSL = NormalizeDouble(openP - 10.0 * pipSize, digits);
+               if(lockSL > minProfitSL) lockSL = minProfitSL;
+               if(lockSL > ask + brokerStop && (newSL == 0.0 || lockSL < newSL))
+                  newSL = lockSL;
+               if(candidateTP > 0.0 && candidateTP < ask - brokerStop)
+               {
+                  newTP      = candidateTP;
+                  tpExtended = true;
+               }
+            }
+         }
+
+         bool slChanged = ((curSL == 0.0 || newSL < curSL - minStep) && newSL > ask + brokerStop);
+         if(tpExtended || slChanged)
+         {
+            double finalSL = slChanged ? newSL : curSL;
+            double finalTP = tpExtended ? newTP : curTP;
+            if(g_trade.PositionModify(ticket, finalSL, finalTP))
+            {
+               if(tpExtended)
+               {
+                  g_lastExtCount++;
+                  g_lastStatusMsg = StringFormat("TP RUNNER #%d: TP->%.2f | SL kunci->%.2f", g_lastExtCount, finalTP, finalSL);
+                  Print(g_lastStatusMsg);
+               }
+            }
+         }
       }
    }
 }
