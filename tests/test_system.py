@@ -1,0 +1,194 @@
+"""End-to-end automated tests for Gold AI Multi-Robot Trading System."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import HTTPException
+import pytest
+
+from ai.backtester import backtest_neural_network
+from ai.trainer import train_gold_neural_network
+from config import TradingConfig
+from core.data_provider import MarketDataProvider, generate_synthetic_gold_ohlcv
+from core.indicators import enrich_dataframe
+from core.models import Direction, RobotVote
+from engine.consensus import ConsensusEngine
+from integrations.bridge_server import create_bridge_app
+from integrations.signal_store import SignalStore
+from integrations.telegram_notifier import TelegramNotifier
+from main import GoldTradingOrchestrator
+from robots.sentiment_robot import score_headline_for_gold
+
+
+def _make_test_config(tmp_path: Path) -> TradingConfig:
+    cfg = TradingConfig(
+        mt5_enabled=False,
+        use_public_fallback=False,
+        telegram_enabled=False,
+        nn_model_path=tmp_path / "gold_test_nn.pt",
+        database_path=tmp_path / "signals_test.db",
+        mt5_common_files_dir=tmp_path / "mt5_common",
+        bridge_api_key="test-key-123",
+        min_signal_confidence=55.0,
+        auto_trade_min_confidence=65.0,
+    )
+    cfg.ensure_directories()
+    return cfg
+
+
+def test_indicators_and_synthetic_data() -> None:
+    df = generate_synthetic_gold_ohlcv(bars=250, timeframe="M15", seed=7)
+    assert len(df) == 250
+    en = enrich_dataframe(df)
+    for col in ["ema_9", "ema_21", "ema_50", "ema_200", "rsi_14", "macd_hist", "atr_14", "adx_14", "bb_pos"]:
+        assert col in en.columns
+        assert not en[col].isna().any()
+
+
+def test_gold_sentiment_lexicon_polarity() -> None:
+    bull = score_headline_for_gold("Gold surges to record high as dovish Fed signals rate cut and dollar weakens")
+    bear = score_headline_for_gold("Gold plunges as hawkish Fed warns of rate hike and yields surge")
+    assert bull > 0.4
+    assert bear < -0.4
+
+
+def test_pytorch_nn_training_inference_and_backtest(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    df = generate_synthetic_gold_ohlcv(bars=500, timeframe="M15", seed=99)
+
+    metrics = train_gold_neural_network(
+        df=df,
+        save_path=cfg.nn_model_path,
+        seq_len=24,
+        horizon=10,
+        epochs=6,
+        batch_size=32,
+        device="cpu",
+        data_source="unit_test",
+    )
+    assert cfg.nn_model_path.exists()
+    assert metrics["train_samples"] > 100
+    assert metrics["val_samples"] > 20
+
+    bt = backtest_neural_network(df=df, model_path=cfg.nn_model_path, min_prob=0.45)
+    assert "win_rate_pct" in bt
+    assert "max_drawdown_pct" in bt
+
+
+def test_consensus_veto_and_risk_levels(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=220, offline_demo=True)
+
+    strong_buy_votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.82, 0.08, 0.10, 82.0, 0.74, True, False, "", "Bullish"),
+        RobotVote("neural_network", "NN", Direction.BUY, 0.78, 0.10, 0.12, 78.0, 0.68, True, False, "", "NN Buy"),
+        RobotVote("intermarket", "Macro", Direction.BUY, 0.74, 0.12, 0.14, 74.0, 0.62, True, False, "", "DXY down"),
+        RobotVote("fundamental", "Fund", Direction.WAIT, 0.25, 0.25, 0.50, 50.0, 0.0, True, True, "CPI Blackout", "News"),
+    ]
+
+    engine = ConsensusEngine(cfg)
+    sig = engine.aggregate(ctx, strong_buy_votes)
+    assert sig.decision == Direction.BUY
+    assert sig.buy_confidence > sig.sell_confidence
+    assert sig.risk_levels is not None
+    assert sig.risk_levels.stop_loss < sig.risk_levels.entry < sig.risk_levels.tp1 < sig.risk_levels.tp2 < sig.risk_levels.tp3
+    # News veto must block auto-trade even when directional confidence is high
+    assert sig.auto_trade_allowed is False
+    assert "CPI Blackout" in sig.blocked_reason
+
+
+def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    # Train quick NN model so all 6 robots (including NN) run
+    df = generate_synthetic_gold_ohlcv(bars=450, timeframe="M15", seed=123)
+    train_gold_neural_network(
+        df=df,
+        save_path=cfg.nn_model_path,
+        seq_len=24,
+        horizon=10,
+        epochs=4,
+        batch_size=32,
+        device="cpu",
+        data_source="unit_test",
+    )
+
+    orch = GoldTradingOrchestrator(cfg)
+    signal = orch.run_single_scan(offline_demo=True, notify=False)
+    assert len(signal.votes) == 6
+    assert abs((signal.buy_confidence + signal.sell_confidence + signal.neutral_confidence) - 100.0) <= 0.2
+
+    # Check MT5 Common File sync
+    mt5_file = cfg.mt5_common_files_dir / "gold_ai_signal.json"
+    assert mt5_file.exists()
+
+    # Check Telegram formatting
+    notifier = TelegramNotifier(cfg)
+    msg = notifier.format_message(signal)
+    assert "GOLD AI MULTI-ROBOT SIGNAL" in msg
+    assert signal.signal_id in msg
+
+    # Check FastAPI MT5 Bridge & Dashboard route handlers directly (sandbox-safe)
+    app = create_bridge_app(
+        cfg,
+        orch.store,
+        scan_callback=lambda: orch.run_single_scan(offline_demo=True, notify=False),
+        dashboard_callback=orch.get_dashboard_state,
+        robot_update_callback=lambda items: orch.update_robots(items, offline_demo=True),
+    )
+    routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+
+    health_res = routes["/health"]()
+    assert health_res["status"] == "ok"
+    assert health_res["has_signal"] is True
+
+    # Unauthorized without API key
+    with pytest.raises(HTTPException) as exc_info:
+        routes["/api/v1/signal/latest"](x_api_key=None, api_key=None)
+    assert exc_info.value.status_code == 401
+
+    # Authorized with query param (how MQL5 WebRequest connects)
+    body = routes["/api/v1/signal/latest"](x_api_key=None, api_key="test-key-123")
+    assert body["signal_id"] == signal.signal_id
+    assert "buy_confidence" in body
+    assert "tp2" in body
+    assert "sl" in body
+
+    # Dashboard state includes signal, live candles, and dynamic robot configs
+    dash = routes["/api/v1/dashboard"]()
+    assert dash["signal"]["signal_id"] == signal.signal_id
+    assert len(dash["candles"]) > 10
+    assert len(dash["robot_configs"]) == 6
+
+    # Dynamic robot toggle (user can enable/disable robots as needed)
+    from integrations.bridge_server import ExecutionReport, RobotConfigItem, RobotConfigUpdate
+
+    updated = routes["/api/v1/dashboard/robots"](
+        RobotConfigUpdate(
+            robots=[
+                RobotConfigItem(name="technical", enabled=True, weight=0.5),
+                RobotConfigItem(name="neural_network", enabled=True, weight=0.5),
+                RobotConfigItem(name="sentiment", enabled=False, weight=0.1),
+            ]
+        )
+    )
+    assert len(updated["signal"]["votes"]) == 5
+
+    # Report MT5 execution feedback
+    exec_res = routes["/api/v1/execution"](
+        report=ExecutionReport(
+            signal_id=signal.signal_id,
+            status="EXECUTED",
+            ticket=987654,
+            action="BUY",
+            volume=0.05,
+            fill_price=2650.50,
+            sl=2642.00,
+            tp=2667.50,
+            message="OK",
+        ),
+        x_api_key=None,
+        api_key="test-key-123",
+    )
+    assert exec_res["status"] == "recorded"

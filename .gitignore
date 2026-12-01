@@ -1,0 +1,25 @@
+# Python & Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & Environment
+.env
+
+# Runtime artifacts, databases & large trained weights
+artifacts/signals.db
+artifacts/signals/
+artifacts/mt5_common/
+artifacts/models/*.pt
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

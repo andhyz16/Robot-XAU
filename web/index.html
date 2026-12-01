@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gold AI Trading Agent Room — XAUUSD</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Control Bar -->
+    <header class="topbar">
+      <div class="brand-cluster">
+        <span class="brand-emblem">✦</span>
+        <div>
+          <h1 class="brand-title">GOLD AI TRADING AGENT ROOM</h1>
+          <div class="brand-sub">Multi-Robot XAUUSD • PyTorch Neural Network • Telegram • MT5 Bridge</div>
+        </div>
+      </div>
+
+      <div class="topbar-stats">
+        <div class="pill-stat">
+          <span class="pill-lbl">XAUUSD</span>
+          <strong id="hdr-price">--.--</strong>
+        </div>
+        <div class="pill-stat">
+          <span class="pill-lbl">KEPUTUSAN</span>
+          <strong id="hdr-decision" class="badge-wait">WAIT</strong>
+        </div>
+        <div class="pill-stat">
+          <span class="pill-lbl">KEYAKINAN</span>
+          <strong id="hdr-confidence">0.0%</strong>
+        </div>
+        <div class="pill-stat">
+          <span class="pill-lbl">SUMBER</span>
+          <strong id="hdr-source">--</strong>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-scan" class="wood-btn primary" title="Jalankan analisa semua robot sekarang">
+          🔍 Scan Pasar
+        </button>
+        <button id="btn-train" class="wood-btn" title="Latih ulang PyTorch HybridGoldNet">
+          🧠 Train AI
+        </button>
+        <button id="btn-telegram" class="wood-btn" title="Kirim sinyal terakhir ke Telegram">
+          📨 Telegram
+        </button>
+        <button id="btn-robots" class="wood-btn" title="Atur robot aktif & bobot">
+          ⚙️ Atur Robot
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Interactive Cozy Trading Office Stage -->
+    <main class="office-wrapper">
+      <section class="trading-office" id="trading-office">
+        <!-- Upper Cream Wall -->
+        <div class="office-wall">
+          <div class="crown-molding"></div>
+
+          <!-- Left Bookshelf -->
+          <div class="bookshelf" aria-hidden="true">
+            <div class="shelf-row">
+              <span class="book b1"></span><span class="book b2"></span><span class="book b3"></span>
+              <span class="book b4"></span><span class="book b5"></span><span class="book b6"></span>
+            </div>
+            <div class="shelf-row">
+              <span class="book b5"></span><span class="book b2"></span><span class="book b7"></span>
+              <span class="book b1"></span><span class="book b4"></span><span class="book b3"></span>
+            </div>
+            <div class="shelf-row">
+              <span class="book b3"></span><span class="book b6"></span><span class="book b1"></span>
+              <span class="book b5"></span><span class="book b2"></span><span class="book b7"></span>
+            </div>
+            <div class="shelf-row">
+              <span class="book b4"></span><span class="book b1"></span><span class="book b3"></span>
+              <span class="book b6"></span><span class="book b2"></span><span class="book b5"></span>
+            </div>
+          </div>
+
+          <!-- Left Window + Hanging Plant -->
+          <div class="window-frame win-left" aria-hidden="true">
+            <div class="window-pane"></div>
+            <div class="window-pane"></div>
+            <div class="window-pane"></div>
+            <div class="window-pane"></div>
+            <div class="hanging-plant">
+              <div class="plant-pot"></div>
+              <div class="plant-vines"></div>
+            </div>
+          </div>
+
+          <!-- Live Framed Wall Chart (XAUUSD Sparkline) -->
+          <div class="wall-chart-frame" title="Live XAUUSD Intraday Chart">
+            <div class="wall-chart-header">
+              <span>Analisa XAUUSD</span>
+              <span id="wall-chart-tf">M15</span>
+            </div>
+            <svg id="wall-chart-svg" viewBox="0 0 180 110" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="goldAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#c94a38" stop-opacity="0.28" />
+                  <stop offset="100%" stop-color="#c94a38" stop-opacity="0.02" />
+                </linearGradient>
+              </defs>
+              <path id="wall-chart-area" d="" fill="url(#goldAreaGrad)" />
+              <polyline id="wall-chart-line" points="" fill="none" stroke="#c0392b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+              <line id="wall-tp-line" x1="6" y1="22" x2="174" y2="22" stroke="#2e8b57" stroke-width="1.1" stroke-dasharray="4 3" />
+              <line id="wall-sl-line" x1="6" y1="92" x2="174" y2="92" stroke="#c0392b" stroke-width="1.1" stroke-dasharray="4 3" />
+            </svg>
+            <div class="wall-chart-footer">
+              <span id="wall-chart-low">L: --</span>
+              <span id="wall-chart-high">H: --</span>
+            </div>
+          </div>
+
+          <!-- Center Emblem, Pendant Lamp, Wall Sconces, Nameplate -->
+          <div class="center-crest">
+            <div class="pendant-lamp" aria-hidden="true">
+              <div class="lamp-cord"></div>
+              <div class="lamp-shade"></div>
+              <div class="lamp-glow"></div>
+            </div>
+            <div class="sconce sconce-l" aria-hidden="true"></div>
+            <div class="crest-logo">
+              <div class="crest-ornament">⚜</div>
+              <div class="crest-main">GOLD AI</div>
+              <div class="crest-sub">TRADING AGENT</div>
+            </div>
+            <div class="sconce sconce-r" aria-hidden="true"></div>
+            <div class="wood-plaque-center" id="office-status-plaque">TRADING AGENTKU • SIAP</div>
+          </div>
+
+          <!-- Live Wooden Wall Clock -->
+          <div class="wall-clock" title="Waktu Lokal">
+            <div class="clock-face">
+              <div class="clock-hand hour-hand" id="clock-hour"></div>
+              <div class="clock-hand min-hand" id="clock-min"></div>
+              <div class="clock-hand sec-hand" id="clock-sec"></div>
+              <div class="clock-pin"></div>
+            </div>
+          </div>
+
+          <!-- Right Window + Hanging Plant -->
+          <div class="window-frame win-right" aria-hidden="true">
+            <div class="window-pane"></div>
+            <div class="window-pane"></div>
+            <div class="window-pane"></div>
+            <div class="window-pane"></div>
+            <div class="hanging-plant">
+              <div class="plant-pot"></div>
+              <div class="plant-vines"></div>
+            </div>
+          </div>
+
+          <!-- Right Coffee Station -->
+          <div class="coffee-station" aria-hidden="true">
+            <div class="coffee-machine">
+              <div class="coffee-steam"></div>
+            </div>
+            <div class="coffee-mug-top"></div>
+            <div class="coffee-cabinet"></div>
+          </div>
+
+          <div class="wall-baseboard"></div>
+        </div>
+
+        <!-- Wooden Floor with Dynamic Agent Desks & Central Consensus Meeting Table -->
+        <div class="office-floor">
+          <!-- Decorative side floor lamps & corner plants -->
+          <div class="floor-lamp lamp-left" aria-hidden="true"></div>
+          <div class="floor-lamp lamp-right" aria-hidden="true"></div>
+          <div class="corner-plant plant-bl" aria-hidden="true"></div>
+          <div class="corner-plant plant-br" aria-hidden="true"></div>
+
+          <!-- Left Column Desks -->
+          <div class="desk-column" id="desk-col-left"></div>
+
+          <!-- Center Rug + Round Consensus Conference Table -->
+          <div class="center-zone">
+            <div class="consensus-rug" id="consensus-rug">
+              <div class="round-table" id="round-table" title="Klik untuk melihat detail konsensus lengkap">
+                <div class="table-motif"></div>
+                <div class="table-signal-core">
+                  <div class="table-decision-badge" id="tbl-decision">WAIT</div>
+                  <div class="table-conf-pct" id="tbl-conf">0.0%</div>
+                  <div class="table-probs" id="tbl-probs">B 0% • S 0% • W 100%</div>
+                  <div class="table-auto-pill" id="tbl-auto">MT5 STANDBY</div>
+                </div>
+                <div class="table-mug mug-1"></div>
+                <div class="table-mug mug-2"></div>
+                <div class="table-book"></div>
+              </div>
+            </div>
+
+            <!-- Live Risk / Entry / TP / SL Ticket Card directly below table -->
+            <div class="trade-ticket-card" id="trade-ticket">
+              <div class="ticket-row">
+                <div><span>ENTRY</span><strong id="tkt-entry">--</strong></div>
+                <div><span>STOP LOSS</span><strong id="tkt-sl" class="txt-red">--</strong></div>
+                <div><span>ATR / R:R</span><strong id="tkt-rr">--</strong></div>
+              </div>
+              <div class="ticket-row tp-row">
+                <div><span>TP 1</span><strong id="tkt-tp1" class="txt-green">--</strong></div>
+                <div><span>TP 2</span><strong id="tkt-tp2" class="txt-green">--</strong></div>
+                <div><span>TP 3</span><strong id="tkt-tp3" class="txt-green">--</strong></div>
+              </div>
+              <div class="prob-bar-track">
+                <div class="prob-seg seg-buy" id="bar-buy" style="width: 33%"></div>
+                <div class="prob-seg seg-wait" id="bar-wait" style="width: 34%"></div>
+                <div class="prob-seg seg-sell" id="bar-sell" style="width: 33%"></div>
+              </div>
+              <div class="ticket-note" id="tkt-note">Menunggu analisa terbaru dari para agen...</div>
+            </div>
+          </div>
+
+          <!-- Right Column Desks -->
+          <div class="desk-column" id="desk-col-right"></div>
+        </div>
+      </section>
+
+      <!-- Bottom Info Strip: Neural Network Metrics, MT5 Bridge Info & Recent History -->
+      <section class="lower-panels">
+        <div class="parchment-card">
+          <h3>🧠 Status Neural Network (PyTorch HybridGoldNet)</h3>
+          <div id="nn-metrics-box" class="kv-grid">
+            <div><span>Status Model</span><strong id="nn-status">Memuat...</strong></div>
+            <div><span>Val Accuracy</span><strong id="nn-val-acc">--</strong></div>
+            <div><span>Dir Accuracy</span><strong id="nn-dir-acc">--</strong></div>
+            <div><span>Data Training</span><strong id="nn-source">--</strong></div>
+          </div>
+          <div id="train-progress-banner" class="status-banner hidden"></div>
+        </div>
+
+        <div class="parchment-card">
+          <h3>🔌 Jembatan MT5 EA &amp; Telegram</h3>
+          <div class="kv-grid">
+            <div><span>HTTP Bridge</span><strong id="mt5-http-url">http://127.0.0.1:8787</strong></div>
+            <div><span>Common File</span><strong id="mt5-common-file">gold_ai_signal.json</strong></div>
+            <div><span>Auto-Trade Gate</span><strong id="mt5-gate-status">--</strong></div>
+            <div><span>Update Terakhir</span><strong id="last-updated-ts">--</strong></div>
+          </div>
+        </div>
+
+        <div class="parchment-card history-card">
+          <h3>📜 Riwayat Sinyal Terakhir</h3>
+          <div id="signal-history-list" class="history-list">
+            <div class="muted">Belum ada riwayat sinyal.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Agent Detail Modal -->
+  <div class="modal-backdrop hidden" id="agent-modal">
+    <div class="modal-box">
+      <button class="modal-close" id="modal-close">✕</button>
+      <div class="modal-header">
+        <span id="modal-avatar" class="modal-avatar"></span>
+        <div>
+          <h2 id="modal-title">Agent Detail</h2>
+          <div id="modal-subtitle" class="muted"></div>
+        </div>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Robot Manager Modal (Enable/Disable Robots & Adjust Weights) -->
+  <div class="modal-backdrop hidden" id="robots-modal">
+    <div class="modal-box">
+      <button class="modal-close" id="robots-modal-close">✕</button>
+      <h2>⚙️ Konfigurasi Robot Analisa</h2>
+      <p class="muted">Aktifkan atau nonaktifkan robot sesuai kebutuhan Anda dan atur bobot suaranya. Ruang trading akan menyesuaikan secara otomatis.</p>
+      <div id="robots-config-list" class="robots-config-list"></div>
+      <div class="modal-actions">
+        <button id="btn-save-robots" class="wood-btn primary">💾 Simpan &amp; Scan Ulang</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

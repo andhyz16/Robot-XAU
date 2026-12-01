@@ -1,0 +1,32 @@
+[project]
+name = "gold-ai-trading-robots"
+version = "1.0.0"
+description = "Multi-Robot Gold (XAUUSD) Trading Analysis System with PyTorch Neural Network, Telegram Bot, and MT5 EA Bridge"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "numpy>=1.26.0",
+    "pandas>=2.2.0",
+    "torch>=2.2.0",
+    "scikit-learn>=1.4.0",
+    "requests>=2.31.0",
+    "feedparser>=6.0.11",
+    "yfinance>=0.2.40",
+    "fastapi>=0.111.0",
+    "uvicorn>=0.30.0",
+    "python-dotenv>=1.0.1",
+    "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+mt5 = [
+    "MetaTrader5>=5.0.45",
+]
+dev = [
+    "pytest>=8.2.0",
+    "httpx>=0.27.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

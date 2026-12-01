@@ -1,0 +1,367 @@
+"""Main Orchestrator & CLI for Gold AI Multi-Robot Trading System (XAUUSD)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+import threading
+from typing import Any, Dict, List, Optional
+
+import torch
+import uvicorn
+
+from ai.backtester import backtest_neural_network
+from ai.trainer import train_gold_neural_network
+from config import TradingConfig, load_config
+from core.data_provider import MarketDataProvider
+from core.models import Direction, TradeSignal
+from engine.consensus import ConsensusEngine
+from integrations.bridge_server import create_bridge_app
+from integrations.signal_store import SignalStore
+from integrations.telegram_notifier import TelegramNotifier
+from robots.base import BaseRobot
+from robots.fundamental_robot import FundamentalRobot
+from robots.intermarket_robot import IntermarketRobot
+from robots.neural_network_robot import NeuralNetworkRobot
+from robots.sentiment_robot import SentimentRobot
+from robots.technical_robot import TechnicalRobot
+from robots.volatility_session_robot import VolatilitySessionRobot
+
+logger = logging.getLogger("gold_ai")
+
+
+def _configure_logging(level_name: str) -> None:
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+
+class GoldTradingOrchestrator:
+    """Coordinates data fetching, dynamic analysis robots, consensus, Telegram, UI, and MT5 bridge."""
+
+    def __init__(self, config: TradingConfig):
+        self.config = config
+        self.data_provider = MarketDataProvider(config)
+        self.robots: List[BaseRobot] = [
+            TechnicalRobot(config),
+            NeuralNetworkRobot(config),
+            FundamentalRobot(config),
+            IntermarketRobot(config),
+            SentimentRobot(config),
+            VolatilitySessionRobot(config),
+        ]
+        self.enabled_robots: Dict[str, bool] = {r.name: True for r in self.robots}
+        self.consensus = ConsensusEngine(config)
+        self.store = SignalStore(config)
+        self.telegram = TelegramNotifier(config)
+
+        self._scan_lock = threading.Lock()
+        self.last_signal: Optional[TradeSignal] = None
+        self.last_candles: List[Dict[str, Any]] = []
+        self._train_state: Dict[str, Any] = {"running": False, "error": None, "last_result": None}
+
+    def run_single_scan(
+        self,
+        offline_demo: bool = False,
+        notify: bool = True,
+        force_telegram: bool = False,
+    ) -> TradeSignal:
+        with self._scan_lock:
+            context = self.data_provider.get_market_context(bars=400, offline_demo=offline_demo)
+
+            # Cache latest primary candles for Trading Office wall & desk sparklines
+            p_df = context.candles.get(context.primary_tf)
+            if p_df is not None and not p_df.empty:
+                tail = p_df.tail(60)
+                self.last_candles = [
+                    {
+                        "time": idx.isoformat(),
+                        "open": round(float(row["open"]), 2),
+                        "high": round(float(row["high"]), 2),
+                        "low": round(float(row["low"]), 2),
+                        "close": round(float(row["close"]), 2),
+                    }
+                    for idx, row in tail.iterrows()
+                ]
+
+            votes = []
+            for robot in self.robots:
+                if not self.enabled_robots.get(robot.name, True):
+                    continue
+                try:
+                    vote = robot.analyze(context)
+                except Exception as exc:
+                    logger.exception("Robot %s failed: %s", robot.name, exc)
+                    vote = robot.build_vote(score=0.0, strength=0.2, available=False, summary=f"Error: {exc}")
+                votes.append(vote)
+
+            signal = self.consensus.aggregate(context, votes)
+            self.last_signal = signal
+            self.store.save_signal(signal)
+
+            if notify:
+                self.telegram.send_signal(signal, force=force_telegram)
+
+            return signal
+
+    def update_robots(self, items: List[Dict[str, Any]], offline_demo: bool = False) -> Dict[str, Any]:
+        for item in items:
+            name = str(item.get("name", ""))
+            if name in self.enabled_robots:
+                self.enabled_robots[name] = bool(item.get("enabled", True))
+                w = float(item.get("weight", 0.1))
+                self.config.robot_weights[name] = max(0.01, min(1.0, w))
+        self.run_single_scan(offline_demo=offline_demo, notify=False)
+        return self.get_dashboard_state()
+
+    def _read_nn_metrics(self) -> Dict[str, Any]:
+        if not self.config.nn_model_path.exists():
+            return {}
+        try:
+            ckpt = torch.load(self.config.nn_model_path, map_location="cpu", weights_only=False)
+            return ckpt.get("metrics", {})
+        except Exception:
+            return {}
+
+    def get_dashboard_state(self) -> Dict[str, Any]:
+        sig_dict = self.last_signal.to_dict() if self.last_signal else self.store.get_latest_signal_dict()
+        return {
+            "signal": sig_dict,
+            "candles": self.last_candles,
+            "history": self.store.get_history(limit=12),
+            "nn_ready": self.config.nn_model_path.exists(),
+            "nn_metrics": self._read_nn_metrics(),
+            "robot_configs": [
+                {
+                    "name": r.name,
+                    "display_name": r.display_name,
+                    "enabled": self.enabled_robots.get(r.name, True),
+                    "weight": self.config.robot_weights.get(r.name, 0.1),
+                }
+                for r in self.robots
+            ],
+            "bridge_info": {
+                "http_url": f"http://{self.config.bridge_host}:{self.config.bridge_port}/api/v1/signal/latest",
+                "common_file": str(self.store.mt5_signal_file),
+            },
+        }
+
+    def start_async_training(self, offline_demo: bool = False) -> Dict[str, Any]:
+        if self._train_state["running"]:
+            return {"started": False, "message": "Training Neural Network sedang berjalan..."}
+
+        def _worker() -> None:
+            self._train_state = {"running": True, "error": None, "last_result": None}
+            try:
+                res = self.train_model(bars=2000, epochs=22, offline_demo=offline_demo)
+                self._train_state = {"running": False, "error": None, "last_result": res}
+                self.run_single_scan(offline_demo=offline_demo, notify=False)
+            except Exception as exc:
+                logger.exception("Async training failed: %s", exc)
+                self._train_state = {"running": False, "error": str(exc), "last_result": None}
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"started": True, "message": "Training PyTorch HybridGoldNet dimulai di background."}
+
+    def send_latest_telegram(self) -> Dict[str, Any]:
+        if self.last_signal is None:
+            return {"sent": False, "message": "Belum ada sinyal untuk dikirim."}
+        if not self.config.telegram_enabled or not self.config.telegram_bot_token or not self.config.telegram_chat_id:
+            return {
+                "sent": False,
+                "message": "Isi TELEGRAM_ENABLED=true, TELEGRAM_BOT_TOKEN, dan TELEGRAM_CHAT_ID di file .env terlebih dahulu.",
+            }
+        ok = self.telegram.send_signal(self.last_signal, force=True)
+        return {"sent": ok, "message": "Terkirim ke Telegram" if ok else "Gagal menghubungi Telegram API"}
+
+    def train_model(self, bars: int = 2500, epochs: int = 28, offline_demo: bool = False) -> dict:
+        df, source = self.data_provider.fetch_training_history(
+            timeframe=self.config.primary_tf,
+            bars=bars,
+            offline_demo=offline_demo,
+        )
+        logger.info("Training HybridGoldNet on %d bars (%s) from %s", len(df), self.config.primary_tf, source)
+        metrics = train_gold_neural_network(
+            df=df,
+            save_path=self.config.nn_model_path,
+            seq_len=self.config.nn_sequence_length,
+            epochs=epochs,
+            device=self.config.nn_device,
+            data_source=source,
+        )
+        bt = backtest_neural_network(df=df, model_path=self.config.nn_model_path)
+        return {"training": metrics, "backtest": bt}
+
+    def run_backtest(self, bars: int = 2500, offline_demo: bool = False) -> dict:
+        if not self.config.nn_model_path.exists():
+            raise FileNotFoundError(
+                f"Model belum ditemukan di {self.config.nn_model_path}. Jalankan 'python main.py train' terlebih dahulu."
+            )
+        df, source = self.data_provider.fetch_training_history(
+            timeframe=self.config.primary_tf,
+            bars=bars,
+            offline_demo=offline_demo,
+        )
+        res = backtest_neural_network(df=df, model_path=self.config.nn_model_path)
+        res["data_source"] = source
+        return res
+
+    def close(self) -> None:
+        self.data_provider.shutdown()
+
+
+def print_signal_report(signal: TradeSignal) -> None:
+    sep = "=" * 72
+    print(f"\n{sep}")
+    print(f" GOLD AI MULTI-ROBOT REPORT | {signal.symbol} ({signal.timeframe}) | {signal.timestamp_utc}")
+    print(sep)
+    print(f" Keputusan     : {signal.decision.value}  (Keyakinan: {signal.final_confidence:.2f}%)")
+    print(
+        f" Probabilitas  : BUY {signal.buy_confidence:.1f}% | "
+        f"SELL {signal.sell_confidence:.1f}% | WAIT {signal.neutral_confidence:.1f}%"
+    )
+    print(f" Harga Saat Ini: {signal.current_price:.2f} | Spread: {signal.spread_points:.0f} pts | Sumber: {signal.data_source}")
+    print(f" Auto-Trade MT5: {'YA (AKTIF)' if signal.auto_trade_allowed else 'TIDAK -> ' + signal.blocked_reason}")
+
+    rl = signal.risk_levels
+    if rl and signal.decision in (Direction.BUY, Direction.SELL):
+        print("-" * 72)
+        print(f" Entry         : {rl.entry:.2f}")
+        print(f" Stop Loss     : {rl.stop_loss:.2f}  (Jarak {rl.sl_distance:.2f} | ATR {rl.atr_value:.2f})")
+        print(f" Take Profit 1 : {rl.tp1:.2f}  (R:R 1:{rl.tp1_rr:.2f})")
+        print(f" Take Profit 2 : {rl.tp2:.2f}  (R:R 1:{rl.tp2_rr:.2f})")
+        print(f" Take Profit 3 : {rl.tp3:.2f}  (R:R 1:{rl.tp3_rr:.2f})")
+        print(f" S/R & Catatan : Support {rl.support_level:.2f} | Resistance {rl.resistance_level:.2f} | {rl.notes}")
+    elif rl:
+        print(f" Area Pantau   : Support {rl.support_level:.2f} | Resistance {rl.resistance_level:.2f} | ATR {rl.atr_value:.2f}")
+
+    print("-" * 72)
+    print(f" RINCIAN {len(signal.votes)} ROBOT ANALISA:")
+    for v in signal.votes:
+        status = f"{v.direction.value:4s} ({v.confidence:5.1f}%)" if v.available else "OFFLINE     "
+        print(f"  - {v.display_name:28s}: {status} | {v.summary}")
+    print(sep)
+    print(f" MT5 JSON Sync : {signal.signal_id}\n")
+
+
+def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = False) -> None:
+    stop_event = threading.Event()
+
+    def _scanner_loop() -> None:
+        while not stop_event.is_set():
+            stop_event.wait(orchestrator.config.scan_interval_seconds)
+            if stop_event.is_set():
+                break
+            try:
+                sig = orchestrator.run_single_scan(offline_demo=offline_demo, notify=True)
+                print_signal_report(sig)
+            except Exception as exc:
+                logger.exception("Error during periodic Gold scan: %s", exc)
+
+    # Initial scan before starting API so Dashboard & MT5 EA immediately show fresh data
+    try:
+        first_sig = orchestrator.run_single_scan(offline_demo=offline_demo, notify=True)
+        print_signal_report(first_sig)
+    except Exception as exc:
+        logger.exception("Initial scan failed: %s", exc)
+
+    worker = threading.Thread(target=_scanner_loop, daemon=True)
+    worker.start()
+
+    app = create_bridge_app(
+        config=orchestrator.config,
+        store=orchestrator.store,
+        scan_callback=lambda: orchestrator.run_single_scan(offline_demo=offline_demo, notify=True),
+        dashboard_callback=orchestrator.get_dashboard_state,
+        train_callback=lambda: orchestrator.start_async_training(offline_demo=offline_demo),
+        train_status_callback=lambda: orchestrator._train_state,
+        telegram_callback=orchestrator.send_latest_telegram,
+        robot_update_callback=lambda items: orchestrator.update_robots(items, offline_demo=offline_demo),
+    )
+    url = f"http://{orchestrator.config.bridge_host}:{orchestrator.config.bridge_port}"
+    logger.info("==============================================================")
+    logger.info(" Trading Agent Office Dashboard : %s/", url)
+    logger.info(" MT5 HTTP Bridge Endpoint       : %s/api/v1/signal/latest", url)
+    logger.info(" MT5 Common File Sync           : %s", orchestrator.store.mt5_signal_file)
+    logger.info("==============================================================")
+    try:
+        uvicorn.run(
+            app,
+            host=orchestrator.config.bridge_host,
+            port=orchestrator.config.bridge_port,
+            log_level="warning",
+        )
+    finally:
+        stop_event.set()
+        orchestrator.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Gold AI Multi-Robot Trading System (XAUUSD)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_scan = sub.add_parser("scan", help="Jalankan 1 kali analisa penuh robot aktif")
+    p_scan.add_argument("--offline", action="store_true", help="Gunakan data simulasi offline (tanpa MT5/internet)")
+    p_scan.add_argument("--force-telegram", action="store_true", help="Kirim ke Telegram tanpa menunggu cooldown")
+    p_scan.add_argument("--json", action="store_true", help="Tampilkan output dalam format JSON")
+
+    p_train = sub.add_parser("train", help="Latih Neural Network PyTorch (HybridGoldNet) dengan data historis XAUUSD")
+    p_train.add_argument("--bars", type=int, default=2500, help="Jumlah bar historis untuk training")
+    p_train.add_argument("--epochs", type=int, default=28, help="Jumlah epoch training")
+    p_train.add_argument("--offline", action="store_true", help="Latih dengan data sintetis offline")
+
+    p_bt = sub.add_parser("backtest", help="Uji performa model Neural Network pada data out-of-sample")
+    p_bt.add_argument("--bars", type=int, default=2500, help="Jumlah bar historis")
+    p_bt.add_argument("--offline", action="store_true", help="Gunakan data sintetis offline")
+
+    p_run = sub.add_parser("run", help="Jalankan Trading Agent Office (localhost) + Scanner + Telegram + MT5 Bridge")
+    p_run.add_argument("--offline", action="store_true", help="Mode simulasi offline")
+
+    args = parser.parse_args(argv)
+    config = load_config()
+    _configure_logging(config.log_level)
+    orchestrator = GoldTradingOrchestrator(config)
+
+    try:
+        if args.command == "scan":
+            sig = orchestrator.run_single_scan(
+                offline_demo=args.offline,
+                notify=True,
+                force_telegram=args.force_telegram,
+            )
+            if args.json:
+                print(json.dumps(sig.to_dict(), indent=2, ensure_ascii=False))
+            else:
+                print_signal_report(sig)
+            return 0
+
+        if args.command == "train":
+            result = orchestrator.train_model(
+                bars=args.bars,
+                epochs=args.epochs,
+                offline_demo=args.offline,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+
+        if args.command == "backtest":
+            result = orchestrator.run_backtest(bars=args.bars, offline_demo=args.offline)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+
+        if args.command == "run":
+            run_live_daemon(orchestrator, offline_demo=args.offline)
+            return 0
+    finally:
+        orchestrator.close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
