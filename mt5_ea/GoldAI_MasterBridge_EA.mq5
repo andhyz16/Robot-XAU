@@ -30,6 +30,12 @@ enum ENUM_TP_TARGET
    TP_TARGET_3 = 3  // Take Profit 3 (Agresif)
 };
 
+enum ENUM_SLTP_MODE
+{
+   SLTP_FIXED_PIPS     = 0, // Fixed Pips (Atur TP & SL Pips Lega langsung di EA)
+   SLTP_PYTHON_DYNAMIC = 1  // Dinamis dari Python (Berbasis ATR + Swing)
+};
+
 //--- Input Parameters
 input group "=== 1. Mode & Koneksi Bridge ==="
 input ENUM_EXECUTION_MODE InpExecutionMode    = MODE_AUTO_TRADE;
@@ -41,30 +47,41 @@ input string              InpCommonFileName   = "gold_ai_signal.json";
 input int                 InpPollSeconds      = 5;       // Interval cek sinyal baru (detik)
 input int                 InpMaxSignalAgeSec  = 900;     // Abaikan sinyal lebih tua dari 15 menit
 
-input group "=== 2. Filter Keyakinan & Entry ==="
+input group "=== 2. Filter Keyakinan, Arah & Jam ==="
 input double              InpMinConfidence    = 60.0;    // Keyakinan minimal (%) untuk Auto-Trade
 input bool                InpRespectPyGate    = true;    // Hormati filter news/sesi dari Python
-input ENUM_TP_TARGET      InpTpTarget         = TP_TARGET_2;
-input int                 InpMaxSpreadPoints  = 350;     // Maksimal spread XAUUSD (points)
+input bool                InpOnlyBuy          = false;   // Hanya izinkan BUY
+input bool                InpOnlySell         = false;   // Hanya izinkan SELL
+input int                 InpMaxSpreadPoints  = 300;     // Maksimal spread XAUUSD (points)
 input int                 InpMaxOpenPositions = 1;       // Maksimal posisi aktif bersamaan
 input bool                InpCloseOnOpposite  = false;   // Tutup posisi jika muncul sinyal berlawanan kuat
+input bool                InpUseSessionFilter = false;   // Aktifkan filter jam trading (waktu server broker)
+input int                 InpStartHour        = 1;       // Jam mulai trading (0-23, waktu broker)
+input int                 InpFinishHour       = 22;      // Jam selesai trading (0-23, waktu broker)
 
-input group "=== 3. Manajemen Risiko & Lot ==="
-input bool                InpUseRiskSizing    = true;    // Hitung lot otomatis berbasis % risiko SL
+input group "=== 3. Take Profit & Stop Loss (1 Pip XAU = $0.10 = 10 pts) ==="
+input ENUM_SLTP_MODE      InpSlTpMode         = SLTP_FIXED_PIPS;
+input double              InpTakeProfitPips   = 250.0;   // TakeProfit, pip (250 pip = $25.00)
+input double              InpStopLossPips     = 400.0;   // StopLoss, pip (400 pip = $40.00)
+input ENUM_TP_TARGET      InpTpTarget         = TP_TARGET_2; // Target TP jika mode Python Dinamis
+
+input group "=== 4. Manajemen Risiko & Lot ==="
+input bool                InpUseRiskSizing    = false;   // Hitung lot otomatis berbasis % risiko SL
 input double              InpRiskPercent      = 1.0;     // Risiko per trade (% dari Balance)
-input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk Sizing = false
-input double              InpMaxLot           = 1.00;    // Batas maksimal lot pengaman
-input double              InpMaxDailyLossPct  = 3.0;     // Stop Auto-Trade jika rugi harian >= % ini
+input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk Sizing = false (Aman Cent: 0.01)
+input double              InpMaxLot           = 0.05;    // Batas maksimal lot pengaman (Cent 1000 USC: 0.02-0.05)
+input double              InpMaxDailyLossPct  = 5.0;     // Stop Auto-Trade jika rugi harian >= % ini
 
-input group "=== 4. Breakeven & Trailing Stop ==="
-input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit
-input double              InpBeTriggerPoints  = 150;     // Profit minimal (points) untuk aktivasi BE
-input double              InpBeLockPoints     = 20;      // Kunci profit (points) saat BE aktif
-input bool                InpUseTrailingStop  = true;    // Aktifkan Trailing Stop
-input double              InpTrailStartPoints = 250;     // Mulai trailing setelah profit (points)
-input double              InpTrailStepPoints  = 150;     // Jarak trailing SL dari harga (points)
+input group "=== 5. Breakeven & Trailing Stop (Pips & Points) ==="
+input bool                InpUseBreakeven     = false;   // Pindahkan SL ke Breakeven terpisah (Opsional)
+input double              InpBeTriggerPips    = 120.0;   // Profit minimal (pip) untuk aktivasi BE
+input double              InpBeLockPips       = 10.0;    // Kunci profit (pip) saat BE aktif
+input bool                InpUseTrailingStop  = true;    // Trailing On/Off
+input double              InpTrailFromPips    = 160.0;   // Trailing From, pip (160 pip = $16.00)
+input double              InpTrailDistPips    = 160.0;   // Trailing Distance, pip (160 pip = $16.00)
+input double              InpTrailStepPoints  = 5.0;     // Trailing Step, point (minimal geser SL)
 
-input group "=== 5. Identitas & Tampilan ==="
+input group "=== 6. Identitas & Tampilan ==="
 input ulong               InpMagicNumber      = 20260601;
 input string              InpOrderComment     = "GoldAI_MultiRobot";
 input bool                InpShowDashboard    = true;
@@ -439,16 +456,43 @@ void CloseOppositePositions(const string incomingDecision)
 }
 
 //+------------------------------------------------------------------+
-//| Active Position Management: Breakeven & Trailing Stop            |
+//| Helper: Pip Size (XAUUSD 2-digit -> 1 pip = 10 pts = $0.10)      |
+//+------------------------------------------------------------------+
+double GetPipSize()
+{
+   double point  = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   int    digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   // 2-digit Gold (3628.76 -> point=0.01) or 3/5-digit FX -> 1 pip = 10 points
+   if(digits == 2 || digits == 3 || digits == 5)
+      return point * 10.0;
+   return point;
+}
+
+bool IsWithinTradingHours()
+{
+   if(!InpUseSessionFilter) return true;
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   int h = dt.hour;
+   if(InpStartHour <= InpFinishHour)
+      return (h >= InpStartHour && h < InpFinishHour);
+   // Overnight window (e.g., 15:00 -> 11:00 next day)
+   return (h >= InpStartHour || h < InpFinishHour);
+}
+
+//+------------------------------------------------------------------+
+//| Active Position Management: Breakeven & Smooth Pip Trailing Stop |
 //+------------------------------------------------------------------+
 void ManageOpenPositions()
 {
    if(!InpUseBreakeven && !InpUseTrailingStop) return;
 
-   double point  = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-   int    digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
-   double bid    = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double ask    = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double point   = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double pipSize = GetPipSize();
+   int    digits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask     = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double minStep = MathMax(1.0, InpTrailStepPoints) * point;
 
    for(int i = 0; i < PositionsTotal(); i++)
    {
@@ -465,38 +509,38 @@ void ManageOpenPositions()
 
       if(ptype == POSITION_TYPE_BUY)
       {
-         double profitPts = (bid - openP) / point;
-         if(InpUseBreakeven && profitPts >= InpBeTriggerPoints)
+         double profitPips = (bid - openP) / pipSize;
+         if(InpUseBreakeven && profitPips >= InpBeTriggerPips)
          {
-            double beSL = NormalizeDouble(openP + InpBeLockPoints * point, digits);
+            double beSL = NormalizeDouble(openP + InpBeLockPips * pipSize, digits);
             if(curSL == 0.0 || beSL > curSL)
                newSL = beSL;
          }
-         if(InpUseTrailingStop && profitPts >= InpTrailStartPoints)
+         if(InpUseTrailingStop && profitPips >= InpTrailFromPips)
          {
-            double trailSL = NormalizeDouble(bid - InpTrailStepPoints * point, digits);
+            double trailSL = NormalizeDouble(bid - InpTrailDistPips * pipSize, digits);
             if(trailSL > newSL)
                newSL = trailSL;
          }
-         if(newSL > curSL && newSL < bid - 10 * point)
+         if(newSL > curSL + minStep && newSL < bid - 10 * point)
             g_trade.PositionModify(ticket, newSL, curTP);
       }
       else if(ptype == POSITION_TYPE_SELL)
       {
-         double profitPts = (openP - ask) / point;
-         if(InpUseBreakeven && profitPts >= InpBeTriggerPoints)
+         double profitPips = (openP - ask) / pipSize;
+         if(InpUseBreakeven && profitPips >= InpBeTriggerPips)
          {
-            double beSL = NormalizeDouble(openP - InpBeLockPoints * point, digits);
+            double beSL = NormalizeDouble(openP - InpBeLockPips * pipSize, digits);
             if(curSL == 0.0 || beSL < curSL)
                newSL = beSL;
          }
-         if(InpUseTrailingStop && profitPts >= InpTrailStartPoints)
+         if(InpUseTrailingStop && profitPips >= InpTrailFromPips)
          {
-            double trailSL = NormalizeDouble(ask + InpTrailStepPoints * point, digits);
+            double trailSL = NormalizeDouble(ask + InpTrailDistPips * pipSize, digits);
             if(newSL == 0.0 || trailSL < newSL)
                newSL = trailSL;
          }
-         if((curSL == 0.0 || newSL < curSL) && newSL > ask + 10 * point)
+         if((curSL == 0.0 || newSL < curSL - minStep) && newSL > ask + 10 * point)
             g_trade.PositionModify(ticket, newSL, curTP);
       }
    }
@@ -534,6 +578,23 @@ void ProcessSignalExecution()
    if(g_sig.decision != "BUY" && g_sig.decision != "SELL")
    {
       g_lastStatusMsg = "Keputusan WAIT - menunggu peluang lebih kuat";
+      return;
+   }
+
+   // Direction & trading-hours filters
+   if(InpOnlyBuy && g_sig.decision != "BUY")
+   {
+      g_lastStatusMsg = "Filter Only BUY aktif - sinyal SELL dilewati";
+      return;
+   }
+   if(InpOnlySell && g_sig.decision != "SELL")
+   {
+      g_lastStatusMsg = "Filter Only SELL aktif - sinyal BUY dilewati";
+      return;
+   }
+   if(!IsWithinTradingHours())
+   {
+      g_lastStatusMsg = StringFormat("Di luar jam trading (%02d:00-%02d:00 broker)", InpStartHour, InpFinishHour);
       return;
    }
 
@@ -588,16 +649,38 @@ void ProcessSignalExecution()
       return;
    }
 
-   // Select chosen TP level
-   double chosenTP = g_sig.tp2;
-   if(InpTpTarget == TP_TARGET_1) chosenTP = g_sig.tp1;
-   else if(InpTpTarget == TP_TARGET_3) chosenTP = g_sig.tp3;
+   int    digits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double ask     = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double pipSize = GetPipSize();
+   double sl      = 0.0;
+   double tp      = 0.0;
 
-   int    digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
-   double ask    = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double bid    = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double sl     = NormalizeDouble(g_sig.sl, digits);
-   double tp     = NormalizeDouble(chosenTP, digits);
+   if(InpSlTpMode == SLTP_FIXED_PIPS)
+   {
+      // Wide breathing SL/TP directly in Gold pips (1 pip = $0.10 = 10 pts)
+      double slOffset = InpStopLossPips * pipSize;
+      double tpOffset = InpTakeProfitPips * pipSize;
+      if(g_sig.decision == "BUY")
+      {
+         sl = (InpStopLossPips > 0.0) ? NormalizeDouble(ask - slOffset, digits) : 0.0;
+         tp = (InpTakeProfitPips > 0.0) ? NormalizeDouble(ask + tpOffset, digits) : 0.0;
+      }
+      else
+      {
+         sl = (InpStopLossPips > 0.0) ? NormalizeDouble(bid + slOffset, digits) : 0.0;
+         tp = (InpTakeProfitPips > 0.0) ? NormalizeDouble(bid - tpOffset, digits) : 0.0;
+      }
+   }
+   else
+   {
+      // Dynamic ATR + Swing Structure levels computed by Python
+      double chosenTP = g_sig.tp2;
+      if(InpTpTarget == TP_TARGET_1) chosenTP = g_sig.tp1;
+      else if(InpTpTarget == TP_TARGET_3) chosenTP = g_sig.tp3;
+      sl = NormalizeDouble(g_sig.sl, digits);
+      tp = NormalizeDouble(chosenTP, digits);
+   }
 
    // Sanity check SL & TP sides relative to live broker quote
    double slDist = 0.0;
