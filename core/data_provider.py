@@ -43,13 +43,16 @@ def _standardize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
         out.columns = [c[0] for c in out.columns]
     out.columns = [str(c).strip().lower() for c in out.columns]
 
-    rename_map = {}
-    if "tick_volume" in out.columns and "volume" not in out.columns:
-        rename_map["tick_volume"] = "volume"
-    if "real_volume" in out.columns and "volume" not in out.columns:
-        rename_map["real_volume"] = "volume"
-    if rename_map:
-        out = out.rename(columns=rename_map)
+    if "volume" not in out.columns:
+        if "tick_volume" in out.columns:
+            out["volume"] = out["tick_volume"]
+        elif "real_volume" in out.columns:
+            out["volume"] = out["real_volume"]
+        else:
+            out["volume"] = 100.0
+
+    # Ensure unique column names before selecting OHLCV
+    out = out.loc[:, ~out.columns.duplicated(keep="first")]
 
     if "time" in out.columns:
         out["time"] = pd.to_datetime(out["time"], unit="s", utc=True, errors="coerce")

@@ -41,9 +41,34 @@ def test_indicators_and_synthetic_data() -> None:
     df = generate_synthetic_gold_ohlcv(bars=250, timeframe="M15", seed=7)
     assert len(df) == 250
     en = enrich_dataframe(df)
-    for col in ["ema_9", "ema_21", "ema_50", "ema_200", "rsi_14", "macd_hist", "atr_14", "adx_14", "bb_pos"]:
+    for col in ["ema_9", "ema_21", "ema_50", "ema_200", "rsi_14", "macd_hist", "atr_14", "adx_14", "bb_pos", "vol_ratio"]:
         assert col in en.columns
         assert not en[col].isna().any()
+
+
+def test_mt5_rates_with_both_tick_and_real_volume() -> None:
+    """Regression test: MT5 copy_rates returns both tick_volume and real_volume."""
+    import pandas as pd
+    from core.data_provider import _standardize_ohlcv
+
+    base = generate_synthetic_gold_ohlcv(bars=80, timeframe="M15", seed=11)
+    mt5_like = pd.DataFrame(
+        {
+            "time": (base.index.astype("int64") // 10**9),
+            "open": base["open"].values,
+            "high": base["high"].values,
+            "low": base["low"].values,
+            "close": base["close"].values,
+            "tick_volume": base["volume"].values,
+            "spread": 28,
+            "real_volume": 0.0,
+        }
+    )
+    std = _standardize_ohlcv(mt5_like)
+    assert list(std.columns) == ["open", "high", "low", "close", "volume"]
+    en = enrich_dataframe(std)
+    assert "vol_ratio" in en.columns
+    assert not en["vol_ratio"].isna().any()
 
 
 def test_gold_sentiment_lexicon_polarity() -> None:
