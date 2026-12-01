@@ -82,6 +82,7 @@ class TradingConfig:
     tp2_rr: float = field(default_factory=lambda: _env_float("TP2_RR", 1.6))
     tp3_rr: float = field(default_factory=lambda: _env_float("TP3_RR", 2.4))
     news_blackout_minutes: int = field(default_factory=lambda: _env_int("NEWS_BLACKOUT_MINUTES", 30))
+    allow_24h_trading: bool = field(default_factory=lambda: _env_bool("ALLOW_24H_TRADING", True))
 
     def apply_trading_mode(self, mode: str) -> str:
         """Apply preset timeframes, scan speed, and SL/TP geometry for scalping or intraday."""

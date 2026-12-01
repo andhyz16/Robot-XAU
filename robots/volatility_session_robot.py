@@ -65,7 +65,7 @@ class VolatilitySessionRobot(BaseRobot):
 
         veto = False
         veto_reason = ""
-        if is_rollover:
+        if is_rollover and not self.config.allow_24h_trading:
             veto = True
             veto_reason = "Jam rollover pasar (21:00-23:59 UTC): spread melebar & likuiditas rendah"
         elif atr_ratio > 2.8:
