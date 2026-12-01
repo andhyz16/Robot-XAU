@@ -313,6 +313,38 @@ function renderDashboard(data) {
     document.getElementById("office-status-plaque").textContent =
       `TRADING AGENTKU • ${sig.decision} (${sig.final_confidence.toFixed(1)}%)`;
 
+    // Update Chief Decision Robot ("Kepala Robot") speech bubble & aura
+    const chiefSpeech = document.getElementById("chief-speech");
+    const chiefAvatar = document.getElementById("chief-avatar");
+    if (chiefSpeech && chiefAvatar) {
+      chiefAvatar.classList.remove("boss-buy", "boss-sell");
+      if (sig.decision === "BUY") {
+        chiefAvatar.classList.add("boss-buy");
+        chiefSpeech.textContent = sig.auto_trade_allowed
+          ? `Keputusan: BUY ${sig.final_confidence.toFixed(1)}% — Eksekusi MT5 AKTIF!`
+          : `Bias BUY ${sig.final_confidence.toFixed(1)}% — Ditahan: ${sig.blocked_reason || "Filter risiko"}`;
+      } else if (sig.decision === "SELL") {
+        chiefAvatar.classList.add("boss-sell");
+        chiefSpeech.textContent = sig.auto_trade_allowed
+          ? `Keputusan: SELL ${sig.final_confidence.toFixed(1)}% — Eksekusi MT5 AKTIF!`
+          : `Bias SELL ${sig.final_confidence.toFixed(1)}% — Ditahan: ${sig.blocked_reason || "Filter risiko"}`;
+      } else {
+        const buys = (sig.votes || []).filter((v) => v.available && v.direction === "BUY").length;
+        const sells = (sig.votes || []).filter((v) => v.available && v.direction === "SELL").length;
+        if (buys > 0 && sells > 0) {
+          chiefSpeech.textContent = `Tahan dulu (WAIT): ${buys} agen BUY vs ${sells} agen SELL masih bentrok.`;
+        } else {
+          chiefSpeech.textContent = `Pantau pasar (WAIT ${sig.final_confidence.toFixed(0)}%) — menunggu konfirmasi ≥ ${data.auto_trade_min_confidence || 60}%.`;
+        }
+      }
+    }
+
+    // Update live MT5 quote badge beside TradingView chart
+    const tvPrice = document.getElementById("tv-mt5-price");
+    const tvSpread = document.getElementById("tv-mt5-spread");
+    if (tvPrice) tvPrice.textContent = Number(sig.current_price).toFixed(2);
+    if (tvSpread) tvSpread.textContent = Number(sig.spread_points || 0).toFixed(0);
+
     document.getElementById("mt5-gate-status").textContent = sig.auto_trade_allowed
       ? "SIAP EKSEKUSI"
       : sig.blocked_reason || "Menunggu";
@@ -379,17 +411,28 @@ function openAgentModal(vote, persona) {
 function openConsensusModal() {
   if (!currentDashboard || !currentDashboard.signal) return;
   const sig = currentDashboard.signal;
-  document.getElementById("modal-title").textContent = `Konsensus Meja Bundar — ${sig.symbol}`;
-  document.getElementById("modal-subtitle").textContent = `Signal ID: ${sig.signal_id} • ${sig.timestamp_utc}`;
+  document.getElementById("modal-title").textContent = `Kepala Robot (Decision Lead) — ${sig.symbol}`;
+  document.getElementById("modal-subtitle").textContent =
+    `Mode: ${(currentDashboard.trading_mode || "scalping").toUpperCase()} (${sig.timeframe}) • ID: ${sig.signal_id}`;
   const av = document.getElementById("modal-avatar");
-  av.style.background = "#d49b38";
-  av.textContent = "🏆";
+  av.style.background = "#e0a534";
+  av.textContent = "BOS";
+
+  const voteLines = (sig.votes || [])
+    .map(
+      (v) =>
+        `<li><strong>${v.display_name}</strong>: ${v.available ? `${v.direction} (${Number(v.confidence).toFixed(0)}%)` : "OFFLINE"} — ${v.summary || ""}</li>`
+    )
+    .join("");
 
   document.getElementById("modal-body").innerHTML = `
-    <p><strong>Keputusan:</strong> ${sig.decision} (${sig.final_confidence.toFixed(1)}%)</p>
+    <p><strong>Keputusan Kepala Robot:</strong> ${sig.decision} (Keyakinan ${sig.final_confidence.toFixed(1)}%)</p>
+    <p><strong>Probabilitas:</strong> BUY ${sig.buy_confidence.toFixed(1)}% | SELL ${sig.sell_confidence.toFixed(1)}% | WAIT ${sig.neutral_confidence.toFixed(1)}%</p>
     <p><strong>Ringkasan:</strong> ${sig.summary_text}</p>
-    <p><strong>Status MT5:</strong> ${sig.auto_trade_allowed ? "Siap Auto-Trade" : "Ditahan: " + sig.blocked_reason}</p>
-    <h4>Payload MT5 JSON</h4>
+    <p><strong>Status MT5:</strong> ${sig.auto_trade_allowed ? "SIAP AUTO-TRADE" : "DITAHAN: " + (sig.blocked_reason || "-")}</p>
+    <h4>Hasil Rapat 8 Robot</h4>
+    <ul style="padding-left:18px;font-size:12px;line-height:1.5">${voteLines}</ul>
+    <h4>Level Risiko (Entry / SL / TP)</h4>
     <pre>${JSON.stringify(sig.risk_levels || {}, null, 2)}</pre>
   `;
   document.getElementById("agent-modal").classList.remove("hidden");
@@ -550,6 +593,30 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-telegram").addEventListener("click", triggerTelegram);
   document.getElementById("btn-robots").addEventListener("click", openRobotsModal);
   document.getElementById("round-table").addEventListener("click", openConsensusModal);
+  const chiefEl = document.getElementById("chief-boss");
+  if (chiefEl) chiefEl.addEventListener("click", openConsensusModal);
+
+  // TradingView timeframe switcher & show/hide toggle
+  document.querySelectorAll(".tv-tf-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tv-tf-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const iv = btn.dataset.iv || "5";
+      const iframe = document.getElementById("tv-iframe");
+      if (iframe) {
+        iframe.src = `https://s.tradingview.com/widgetembed/?symbol=OANDA%3AXAUUSD&interval=${iv}&hidesidetoolbar=0&symboledit=1&saveimage=0&toolbarbg=f5ecdc&studies=%5B%22MASimple%40tv-basicstudies%22%2C%22RSI%40tv-basicstudies%22%5D&theme=light&style=1&timezone=Asia%2FJakarta&locale=id`;
+      }
+    });
+  });
+
+  const tvToggle = document.getElementById("btn-toggle-tv");
+  const tvWrap = document.getElementById("tv-frame-wrap");
+  if (tvToggle && tvWrap) {
+    tvToggle.addEventListener("click", () => {
+      const hidden = tvWrap.classList.toggle("hidden");
+      tvToggle.textContent = hidden ? "Tampilkan Chart" : "Sembunyikan Chart";
+    });
+  }
 
   document.getElementById("modal-close").addEventListener("click", () => {
     document.getElementById("agent-modal").classList.add("hidden");
