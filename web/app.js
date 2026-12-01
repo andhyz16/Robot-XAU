@@ -252,6 +252,11 @@ function renderDashboard(data) {
   const sig = data.signal;
   const candles = data.candles || [];
 
+  const modeLbl = document.getElementById("btn-mode-label");
+  if (modeLbl && data.trading_mode) {
+    modeLbl.textContent = data.trading_mode === "scalping" ? "Scalping M5" : "Intraday M15";
+  }
+
   if (sig) {
     document.getElementById("hdr-price").textContent = Number(sig.current_price).toFixed(2);
     const hdrDec = document.getElementById("hdr-decision");
@@ -514,10 +519,32 @@ async function saveRobotConfigs() {
   }
 }
 
+async function toggleTradingMode() {
+  const cur = (currentDashboard && currentDashboard.trading_mode) || "scalping";
+  const next = cur === "scalping" ? "intraday" : "scalping";
+  const btn = document.getElementById("btn-mode");
+  btn.disabled = true;
+  try {
+    const resp = await fetch("/api/v1/dashboard/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: next }),
+    });
+    const data = await resp.json();
+    renderDashboard(data);
+    showToast(`Mode berpindah ke ${next.toUpperCase()} (${data.timeframes}, scan ${data.scan_interval_seconds}s)`);
+  } catch (err) {
+    showToast("Gagal mengganti mode trading.");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   updateWallClock();
   setInterval(updateWallClock, 1000);
 
+  document.getElementById("btn-mode").addEventListener("click", toggleTradingMode);
   document.getElementById("btn-scan").addEventListener("click", triggerScan);
   document.getElementById("btn-train").addEventListener("click", triggerTrain);
   document.getElementById("btn-telegram").addEventListener("click", triggerTelegram);

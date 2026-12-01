@@ -23,13 +23,18 @@ class RiskManager:
 
         atr_primary = float(atr(primary_df, 14).iloc[-1])
         atr_trend = float(atr(trend_df, 14).iloc[-1]) if (trend_df is not None and len(trend_df) >= 20) else atr_primary * 1.4
-        # Blend M15 ATR with scaled H1 ATR for robust intraday stop placement
-        blended_atr = max(1.0, 0.70 * atr_primary + 0.30 * (atr_trend * 0.55))
+        # Blend primary ATR with scaled trend ATR for crisp scalping/intraday stop placement
+        if self.config.trading_mode == "scalping":
+            blended_atr = max(0.8, 0.78 * atr_primary + 0.22 * (atr_trend * 0.55))
+            min_sl = max(1.2, blended_atr * 0.90)
+            max_sl = max(3.5, blended_atr * 2.10)
+        else:
+            blended_atr = max(1.0, 0.70 * atr_primary + 0.30 * (atr_trend * 0.55))
+            min_sl = max(1.5, blended_atr * 1.0)
+            max_sl = max(4.0, blended_atr * 2.5)
 
         support, resistance = detect_swing_levels(primary_df, lookback=45)
         base_sl_dist = blended_atr * self.config.atr_sl_multiplier
-        min_sl = max(1.5, blended_atr * 1.0)
-        max_sl = max(4.0, blended_atr * 2.5)
 
         if direction == Direction.BUY:
             entry = round(context.ask, 2)

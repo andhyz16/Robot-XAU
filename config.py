@@ -56,6 +56,7 @@ def detect_mt5_common_files_dir() -> Path:
 
 @dataclass
 class TradingConfig:
+    trading_mode: str = field(default_factory=lambda: os.getenv("TRADING_MODE", "scalping").strip().lower())
     symbol: str = field(default_factory=lambda: os.getenv("GOLD_SYMBOL", "XAUUSD"))
     mt5_symbol_aliases: List[str] = field(
         default_factory=lambda: [
@@ -67,20 +68,51 @@ class TradingConfig:
             if s.strip()
         ]
     )
-    primary_tf: str = field(default_factory=lambda: os.getenv("PRIMARY_TIMEFRAME", "M15"))
-    trend_tf: str = field(default_factory=lambda: os.getenv("TREND_TIMEFRAME", "H1"))
-    confirm_tf: str = field(default_factory=lambda: os.getenv("CONFIRMATION_TIMEFRAME", "H4"))
-    scan_interval_seconds: int = field(default_factory=lambda: _env_int("SCAN_INTERVAL_SECONDS", 300))
+    primary_tf: str = field(default_factory=lambda: os.getenv("PRIMARY_TIMEFRAME", "M5"))
+    trend_tf: str = field(default_factory=lambda: os.getenv("TREND_TIMEFRAME", "M15"))
+    confirm_tf: str = field(default_factory=lambda: os.getenv("CONFIRMATION_TIMEFRAME", "H1"))
+    scan_interval_seconds: int = field(default_factory=lambda: _env_int("SCAN_INTERVAL_SECONDS", 60))
 
     # Confidence & Risk Settings
-    min_signal_confidence: float = field(default_factory=lambda: _env_float("MIN_SIGNAL_CONFIDENCE", 65.0))
-    auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 72.0))
-    min_risk_reward: float = field(default_factory=lambda: _env_float("MIN_RISK_REWARD", 1.5))
-    atr_sl_multiplier: float = field(default_factory=lambda: _env_float("ATR_SL_MULTIPLIER", 1.5))
-    tp1_rr: float = field(default_factory=lambda: _env_float("TP1_RR", 1.2))
-    tp2_rr: float = field(default_factory=lambda: _env_float("TP2_RR", 2.0))
-    tp3_rr: float = field(default_factory=lambda: _env_float("TP3_RR", 3.2))
+    min_signal_confidence: float = field(default_factory=lambda: _env_float("MIN_SIGNAL_CONFIDENCE", 55.0))
+    auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 60.0))
+    min_risk_reward: float = field(default_factory=lambda: _env_float("MIN_RISK_REWARD", 1.2))
+    atr_sl_multiplier: float = field(default_factory=lambda: _env_float("ATR_SL_MULTIPLIER", 1.25))
+    tp1_rr: float = field(default_factory=lambda: _env_float("TP1_RR", 1.0))
+    tp2_rr: float = field(default_factory=lambda: _env_float("TP2_RR", 1.6))
+    tp3_rr: float = field(default_factory=lambda: _env_float("TP3_RR", 2.4))
     news_blackout_minutes: int = field(default_factory=lambda: _env_int("NEWS_BLACKOUT_MINUTES", 30))
+
+    def apply_trading_mode(self, mode: str) -> str:
+        """Apply preset timeframes, scan speed, and SL/TP geometry for scalping or intraday."""
+        m = mode.strip().lower()
+        if m == "scalping":
+            self.trading_mode = "scalping"
+            self.primary_tf = "M5"
+            self.trend_tf = "M15"
+            self.confirm_tf = "H1"
+            self.scan_interval_seconds = 60
+            self.min_signal_confidence = 55.0
+            self.auto_trade_min_confidence = 60.0
+            self.min_risk_reward = 1.2
+            self.atr_sl_multiplier = 1.25
+            self.tp1_rr = 1.0
+            self.tp2_rr = 1.6
+            self.tp3_rr = 2.4
+        else:
+            self.trading_mode = "intraday"
+            self.primary_tf = "M15"
+            self.trend_tf = "H1"
+            self.confirm_tf = "H4"
+            self.scan_interval_seconds = 300
+            self.min_signal_confidence = 60.0
+            self.auto_trade_min_confidence = 65.0
+            self.min_risk_reward = 1.5
+            self.atr_sl_multiplier = 1.5
+            self.tp1_rr = 1.2
+            self.tp2_rr = 2.0
+            self.tp3_rr = 3.2
+        return self.trading_mode
 
     # Robot Base Weights (7 voting robots sum = 1.00; performance_auditor = 0.00 advisory coach)
     robot_weights: Dict[str, float] = field(

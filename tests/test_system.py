@@ -316,3 +316,32 @@ def test_smc_liquidity_sweep_detection(tmp_path: Path) -> None:
     assert "BULLISH_SWEEP" in str(vote.details.get("liquidity_sweep", ""))
 
 
+def test_smart_abstention_consensus_and_scalping_mode(tmp_path: Path) -> None:
+    cfg = _make_test_config(tmp_path)
+    cfg.apply_trading_mode("scalping")
+    assert cfg.primary_tf == "M5"
+    assert cfg.scan_interval_seconds == 60
+    assert cfg.auto_trade_min_confidence == 60.0
+
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=220, offline_demo=True)
+
+    # Technical + AI Ensemble strongly agree BUY while 4 event-driven robots abstain (WAIT 84%)
+    votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.78, 0.08, 0.14, 78.0, 0.72, True, False, "", "M5/M15/H1 Bull"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.68, 0.14, 0.18, 68.0, 0.58, True, False, "", "Ensemble Buy"),
+        RobotVote("smc_liquidity", "SMC", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.02, True, False, "", "No sweep"),
+        RobotVote("fundamental", "Fund", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.0, True, False, "", "No news"),
+        RobotVote("intermarket", "Macro", Direction.WAIT, 0.10, 0.10, 0.80, 80.0, 0.05, True, False, "", "Flat"),
+        RobotVote("volatility_session", "Vol", Direction.WAIT, 0.09, 0.09, 0.82, 82.0, 0.04, True, False, "", "Normal"),
+        RobotVote("performance_auditor", "Audit", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.0, True, False, "", "Coach"),
+    ]
+    engine = ConsensusEngine(cfg)
+    sig = engine.aggregate(ctx, votes)
+    assert sig.decision == Direction.BUY
+    assert sig.final_confidence >= 65.0
+    assert sig.auto_trade_allowed is True
+    assert sig.risk_levels is not None and sig.risk_levels.tp2 > sig.risk_levels.entry > sig.risk_levels.stop_loss
+
+
+

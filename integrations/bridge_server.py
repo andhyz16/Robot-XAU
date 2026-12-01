@@ -38,6 +38,10 @@ class RobotConfigUpdate(BaseModel):
     robots: List[RobotConfigItem]
 
 
+class ModeUpdate(BaseModel):
+    mode: str
+
+
 def create_bridge_app(
     config: TradingConfig,
     store: SignalStore,
@@ -47,6 +51,7 @@ def create_bridge_app(
     train_status_callback: Optional[Callable[[], Dict[str, Any]]] = None,
     telegram_callback: Optional[Callable[[], Dict[str, Any]]] = None,
     robot_update_callback: Optional[Callable[[List[Dict[str, Any]]], Dict[str, Any]]] = None,
+    mode_update_callback: Optional[Callable[[str], Dict[str, Any]]] = None,
 ) -> FastAPI:
     """Create FastAPI app serving Cozy Trading Office UI + MT5 EA Bridge API."""
     app = FastAPI(
@@ -121,6 +126,12 @@ def create_bridge_app(
         if robot_update_callback is None:
             raise HTTPException(status_code=503, detail="Robot update callback not configured")
         return robot_update_callback([item.model_dump() for item in payload.robots])
+
+    @app.post("/api/v1/dashboard/mode")
+    def dashboard_update_mode(payload: ModeUpdate) -> Dict[str, Any]:
+        if mode_update_callback is None:
+            raise HTTPException(status_code=503, detail="Mode update callback not configured")
+        return mode_update_callback(payload.mode)
 
     # --- MT5 EA Bridge Endpoints ---
     @app.get("/health")

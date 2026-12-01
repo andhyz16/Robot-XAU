@@ -24,6 +24,7 @@ TELEGRAM_MENU_COMMANDS = [
     {"command": "news", "description": "Jadwal berita USD & News Filter"},
     {"command": "audit", "description": "Audit akurasi & ranking tiap robot"},
     {"command": "robots", "description": "Atur aktif/nonaktif tiap robot"},
+    {"command": "mode", "description": "Pindah mode Scalping (M5) / Intraday (M15)"},
     {"command": "pause", "description": "Rem darurat: jeda Auto-Trade MT5"},
     {"command": "resume", "description": "Aktifkan kembali Auto-Trade MT5"},
     {"command": "train", "description": "Latih ulang AI Ensemble (PyTorch+GBDT)"},
@@ -82,6 +83,12 @@ class TelegramBotController:
 
     def build_main_keyboard(self) -> Dict[str, Any]:
         paused = getattr(self.orchestrator, "auto_trade_paused", False)
+        is_scalp = self.config.trading_mode == "scalping"
+        mode_btn = (
+            {"text": "📊 Pindah ke Intraday (M15)", "callback_data": "mode:intraday"}
+            if is_scalp
+            else {"text": "⚡ Pindah ke Scalping (M5)", "callback_data": "mode:scalping"}
+        )
         pause_btn = (
             {"text": "▶️ Aktifkan Auto-Trade", "callback_data": "cmd:resume"}
             if paused
@@ -106,6 +113,7 @@ class TelegramBotController:
                     {"text": "🧠 Train AI", "callback_data": "cmd:train"},
                 ],
                 [
+                    mode_btn,
                     pause_btn,
                 ],
             ]
@@ -337,6 +345,22 @@ class TelegramBotController:
         )
         self.send_text(chat_id, text, reply_markup=self.build_robots_keyboard())
 
+    def _cmd_mode(self, chat_id: Any, target_mode: Optional[str] = None) -> None:
+        if target_mode is None:
+            target_mode = "intraday" if self.config.trading_mode == "scalping" else "scalping"
+        self.orchestrator.set_trading_mode(target_mode, offline_demo=self.offline_demo)
+        cfg = self.config
+        icon = "⚡" if cfg.trading_mode == "scalping" else "📊"
+        text = (
+            f"{icon} <b>MODE TRADING: {cfg.trading_mode.upper()}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Timeframe : <code>{cfg.primary_tf} / {cfg.trend_tf} / {cfg.confirm_tf}</code>\n"
+            f"• Interval Scan : <b>{cfg.scan_interval_seconds} detik</b>\n"
+            f"• Ambang Auto-Trade : <b>≥ {cfg.auto_trade_min_confidence:.0f}%</b>\n"
+            f"• Target R:R : TP1 <code>1:{cfg.tp1_rr}</code> | TP2 <code>1:{cfg.tp2_rr}</code> | TP3 <code>1:{cfg.tp3_rr}</code>"
+        )
+        self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
+
     def _cmd_pause(self, chat_id: Any, paused: bool) -> None:
         self.orchestrator.set_auto_trade_paused(paused)
         if paused:
@@ -401,6 +425,10 @@ class TelegramBotController:
             self._cmd_audit(chat_id)
         elif cmd in ("/robots", "cmd:robots"):
             self._cmd_robots(chat_id)
+        elif cmd == "/mode":
+            self._cmd_mode(chat_id, target_mode=None)
+        elif cmd.startswith("mode:"):
+            self._cmd_mode(chat_id, target_mode=cmd.split(":", 1)[1])
         elif cmd in ("/pause", "cmd:pause"):
             self._cmd_pause(chat_id, paused=True)
         elif cmd in ("/resume", "cmd:resume"):

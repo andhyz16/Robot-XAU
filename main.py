@@ -140,9 +140,28 @@ class GoldTradingOrchestrator:
         except Exception:
             return {}
 
+    def set_trading_mode(self, mode: str, offline_demo: bool = False) -> Dict[str, Any]:
+        applied = self.config.apply_trading_mode(mode)
+        logger.info(
+            "Switched trading mode to %s (%s/%s/%s, scan=%ss, auto>=%.0f%%)",
+            applied.upper(),
+            self.config.primary_tf,
+            self.config.trend_tf,
+            self.config.confirm_tf,
+            self.config.scan_interval_seconds,
+            self.config.auto_trade_min_confidence,
+        )
+        self.run_single_scan(offline_demo=offline_demo, notify=False)
+        return self.get_dashboard_state()
+
     def get_dashboard_state(self) -> Dict[str, Any]:
         sig_dict = self.last_signal.to_dict() if self.last_signal else self.store.get_latest_signal_dict()
         return {
+            "trading_mode": self.config.trading_mode,
+            "timeframes": f"{self.config.primary_tf}/{self.config.trend_tf}/{self.config.confirm_tf}",
+            "scan_interval_seconds": self.config.scan_interval_seconds,
+            "auto_trade_min_confidence": self.config.auto_trade_min_confidence,
+            "auto_trade_paused": self.auto_trade_paused,
             "signal": sig_dict,
             "candles": self.last_candles,
             "history": self.store.get_history(limit=12),
@@ -322,10 +341,15 @@ def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = 
     stop_event = threading.Event()
 
     def _scanner_loop() -> None:
+        elapsed = 0
         while not stop_event.is_set():
-            stop_event.wait(orchestrator.config.scan_interval_seconds)
+            stop_event.wait(5)
             if stop_event.is_set():
                 break
+            elapsed += 5
+            if elapsed < orchestrator.config.scan_interval_seconds:
+                continue
+            elapsed = 0
             try:
                 sig = orchestrator.run_single_scan(offline_demo=offline_demo, notify=True)
                 print_signal_report(sig)
@@ -359,6 +383,7 @@ def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = 
         train_status_callback=lambda: orchestrator._train_state,
         telegram_callback=orchestrator.send_latest_telegram,
         robot_update_callback=lambda items: orchestrator.update_robots(items, offline_demo=offline_demo),
+        mode_update_callback=lambda mode: orchestrator.set_trading_mode(mode, offline_demo=offline_demo),
     )
     url = f"http://{orchestrator.config.bridge_host}:{orchestrator.config.bridge_port}"
     logger.info("==============================================================")

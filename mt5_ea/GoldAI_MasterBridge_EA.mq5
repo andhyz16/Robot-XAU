@@ -42,7 +42,7 @@ input int                 InpPollSeconds      = 5;       // Interval cek sinyal 
 input int                 InpMaxSignalAgeSec  = 900;     // Abaikan sinyal lebih tua dari 15 menit
 
 input group "=== 2. Filter Keyakinan & Entry ==="
-input double              InpMinConfidence    = 72.0;    // Keyakinan minimal (%) untuk Auto-Trade
+input double              InpMinConfidence    = 60.0;    // Keyakinan minimal (%) untuk Auto-Trade
 input bool                InpRespectPyGate    = true;    // Hormati filter news/sesi dari Python
 input ENUM_TP_TARGET      InpTpTarget         = TP_TARGET_2;
 input int                 InpMaxSpreadPoints  = 350;     // Maksimal spread XAUUSD (points)
@@ -58,11 +58,11 @@ input double              InpMaxDailyLossPct  = 3.0;     // Stop Auto-Trade jika
 
 input group "=== 4. Breakeven & Trailing Stop ==="
 input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit
-input double              InpBeTriggerPoints  = 250;     // Profit minimal (points) untuk aktivasi BE
-input double              InpBeLockPoints     = 30;      // Kunci profit (points) saat BE aktif
+input double              InpBeTriggerPoints  = 150;     // Profit minimal (points) untuk aktivasi BE
+input double              InpBeLockPoints     = 20;      // Kunci profit (points) saat BE aktif
 input bool                InpUseTrailingStop  = true;    // Aktifkan Trailing Stop
-input double              InpTrailStartPoints = 400;     // Mulai trailing setelah profit (points)
-input double              InpTrailStepPoints  = 250;     // Jarak trailing SL dari harga (points)
+input double              InpTrailStartPoints = 250;     // Mulai trailing setelah profit (points)
+input double              InpTrailStepPoints  = 150;     // Jarak trailing SL dari harga (points)
 
 input group "=== 5. Identitas & Tampilan ==="
 input ulong               InpMagicNumber      = 20260601;
