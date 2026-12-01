@@ -305,7 +305,7 @@ class TelegramBotController:
         lines = [
             "🏅 <b>AUDIT PERFORMA &amp; RANKING ROBOT</b>",
             "━━━━━━━━━━━━━━━━━━━━━━",
-            f"• Sinyal Dievaluasi (&ge;30m) : <b>{eval_n}</b>",
+            f"• Sinyal Dievaluasi (≥30m) : <b>{eval_n}</b>",
         ]
         c_acc = audit.get("consensus_accuracy_pct")
         if c_acc is not None:
@@ -323,7 +323,7 @@ class TelegramBotController:
                 )
         else:
             lines.append(
-                "\n<i>Belum cukup sampel historis (&ge;30 menit) untuk menghitung ranking akurasi. "
+                "\n<i>Belum cukup sampel historis (≥30 menit) untuk menghitung ranking akurasi. "
                 "Biarkan sistem berjalan beberapa jam lalu cek /audit lagi!</i>"
             )
 

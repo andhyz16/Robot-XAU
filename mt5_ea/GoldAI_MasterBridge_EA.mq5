@@ -113,6 +113,9 @@ struct SignalData
    double sent_score;
    string vol_dir;
    double vol_score;
+   string smc_dir;
+   double smc_score;
+   string audit_dir;
    string summary;
 };
 
@@ -243,6 +246,9 @@ bool ParseSignalJson(const string &json, SignalData &out)
    out.sent_score         = JsonGetDouble(json, "sent_score", 0.0);
    out.vol_dir            = JsonGetString(json, "vol_dir", "NA");
    out.vol_score          = JsonGetDouble(json, "vol_score", 0.0);
+   out.smc_dir            = JsonGetString(json, "smc_dir", "NA");
+   out.smc_score          = JsonGetDouble(json, "smc_score", 0.0);
+   out.audit_dir          = JsonGetString(json, "audit_dir", "NA");
    out.summary            = JsonGetString(json, "summary", "");
    out.valid              = true;
    return true;
@@ -667,7 +673,7 @@ void DrawDashboard()
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 12);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 24);
    ObjectSetInteger(0, bg, OBJPROP_XSIZE, 430);
-   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 300);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 322);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'18,22,30');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_COLOR, C'212,175,55');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -709,16 +715,19 @@ void DrawDashboard()
                g_sig.tp1, g_sig.tp2, g_sig.tp3, g_sig.rr_tp2), x, y, C'130,230,175', 9);
    y += 22;
 
-   SetHudLabel("GOLDAI_R_HDR", "--- SKOR 6 ROBOT ANALISA ---", x, y, C'212,175,55', 8, true);
+   SetHudLabel("GOLDAI_R_HDR", "--- SKOR 8 ROBOT ANALISA ---", x, y, C'212,175,55', 8, true);
    y += step;
-   SetHudLabel("GOLDAI_R1", StringFormat("Teknikal (MTF): %-4s (%+5.1f) | NeuralNet AI: %-4s (%+5.1f)",
+   SetHudLabel("GOLDAI_R1", StringFormat("Teknikal (MTF): %-4s (%+5.1f) | AI Ensemble : %-4s (%+5.1f)",
                g_sig.tech_dir, g_sig.tech_score, g_sig.nn_dir, g_sig.nn_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("GOLDAI_R2", StringFormat("Fundamental   : %-4s (%+5.1f) | Intermarket : %-4s (%+5.1f)",
-               g_sig.fund_dir, g_sig.fund_score, g_sig.macro_dir, g_sig.macro_score), x, y, clrWhite, 8);
+   SetHudLabel("GOLDAI_R2", StringFormat("SMC Liquidity : %-4s (%+5.1f) | Fundamental : %-4s (%+5.1f)",
+               g_sig.smc_dir, g_sig.smc_score, g_sig.fund_dir, g_sig.fund_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("GOLDAI_R3", StringFormat("Sentimen News : %-4s (%+5.1f) | Vol & Sesi  : %-4s (%+5.1f)",
-               g_sig.sent_dir, g_sig.sent_score, g_sig.vol_dir, g_sig.vol_score), x, y, clrWhite, 8);
+   SetHudLabel("GOLDAI_R3", StringFormat("Intermarket   : %-4s (%+5.1f) | Sentimen    : %-4s (%+5.1f)",
+               g_sig.macro_dir, g_sig.macro_score, g_sig.sent_dir, g_sig.sent_score), x, y, clrWhite, 8);
+   y += step;
+   SetHudLabel("GOLDAI_R4", StringFormat("Vol & Sesi    : %-4s (%+5.1f) | Auditor     : %-4s (COACH)",
+               g_sig.vol_dir, g_sig.vol_score, g_sig.audit_dir), x, y, clrWhite, 8);
    y += 22;
 
    double todayPnL = GetTodayProfitLoss();
