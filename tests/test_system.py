@@ -95,8 +95,11 @@ def test_pytorch_nn_training_inference_and_backtest(tmp_path: Path) -> None:
     assert cfg.nn_model_path.exists()
     assert metrics["train_samples"] > 100
     assert metrics["val_samples"] > 20
+    assert "gbdt_directional_accuracy_pct" in metrics
+    assert "blend_nn_weight" in metrics
 
-    bt = backtest_neural_network(df=df, model_path=cfg.nn_model_path, min_prob=0.45)
+    bt = backtest_neural_network(df=df, model_path=cfg.nn_model_path, min_prob=0.38, min_margin=0.05)
+    assert bt["mode"] == "AI_ENSEMBLE"
     assert "win_rate_pct" in bt
     assert "max_drawdown_pct" in bt
 

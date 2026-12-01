@@ -16,6 +16,7 @@ artifacts/signals.db
 artifacts/signals/
 artifacts/mt5_common/
 artifacts/models/*.pt
+artifacts/models/*.joblib
 
 # IDE & OS
 .vscode/
