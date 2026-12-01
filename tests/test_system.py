@@ -144,7 +144,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
 
     orch = GoldTradingOrchestrator(cfg)
     signal = orch.run_single_scan(offline_demo=True, notify=False)
-    assert len(signal.votes) == 6
+    assert len(signal.votes) == 8
     assert abs((signal.buy_confidence + signal.sell_confidence + signal.neutral_confidence) - 100.0) <= 0.2
 
     # Check MT5 Common File sync
@@ -187,7 +187,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
     dash = routes["/api/v1/dashboard"]()
     assert dash["signal"]["signal_id"] == signal.signal_id
     assert len(dash["candles"]) > 10
-    assert len(dash["robot_configs"]) == 6
+    assert len(dash["robot_configs"]) == 8
 
     # Dynamic robot toggle (user can enable/disable robots as needed)
     from integrations.bridge_server import ExecutionReport, RobotConfigItem, RobotConfigUpdate
@@ -201,7 +201,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
             ]
         )
     )
-    assert len(updated["signal"]["votes"]) == 5
+    assert len(updated["signal"]["votes"]) == 7
 
     # Report MT5 execution feedback
     exec_res = routes["/api/v1/execution"](
@@ -285,4 +285,34 @@ def test_telegram_interactive_bot_menu_and_security(tmp_path: Path) -> None:
     ok_resume = bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "/resume"}})
     assert ok_resume is True
     assert orch.auto_trade_paused is False
+
+    # 6. /audit command works cleanly
+    ok_audit = bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "/audit"}})
+    assert ok_audit is True
+    assert "AUDIT PERFORMA" in sent_calls[-1][1]["text"]
+
+
+def test_smc_liquidity_sweep_detection(tmp_path: Path) -> None:
+    from robots.smc_robot import SMCLiquidityRobot
+
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=120, offline_demo=True)
+
+    # Craft an unmistakable Bullish Liquidity Sweep on the final candle
+    df = ctx.candles[cfg.primary_tf].copy()
+    prior_low = float(df.iloc[-30:-5]["low"].min())
+    last_idx = df.index[-1]
+    df.loc[last_idx, "open"] = prior_low + 0.5
+    df.loc[last_idx, "low"] = prior_low - 4.5
+    df.loc[last_idx, "close"] = prior_low + 3.5
+    df.loc[last_idx, "high"] = prior_low + 4.0
+    ctx.candles[cfg.primary_tf] = df
+
+    smc = SMCLiquidityRobot(cfg)
+    vote = smc.analyze(ctx)
+    assert vote.available is True
+    assert vote.score > 0.25
+    assert "BULLISH_SWEEP" in str(vote.details.get("liquidity_sweep", ""))
+
 

@@ -605,11 +605,11 @@ body {
   border: 1.5px solid #7d6d56;
 }
 
-/* Desk Columns */
+/* Desk Columns (4 left + 4 right symmetrical layout) */
 .desk-column {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
   z-index: 2;
 }
 

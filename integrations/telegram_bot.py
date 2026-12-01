@@ -22,6 +22,7 @@ TELEGRAM_MENU_COMMANDS = [
     {"command": "mt5", "description": "Saldo, equity & posisi terbuka MT5"},
     {"command": "rekap", "description": "Rekap profit hari ini & 7 hari"},
     {"command": "news", "description": "Jadwal berita USD & News Filter"},
+    {"command": "audit", "description": "Audit akurasi & ranking tiap robot"},
     {"command": "robots", "description": "Atur aktif/nonaktif tiap robot"},
     {"command": "pause", "description": "Rem darurat: jeda Auto-Trade MT5"},
     {"command": "resume", "description": "Aktifkan kembali Auto-Trade MT5"},
@@ -98,11 +99,14 @@ class TelegramBotController:
                 ],
                 [
                     {"text": "📰 Jadwal News USD", "callback_data": "cmd:news"},
+                    {"text": "🏅 Audit Robot", "callback_data": "cmd:audit"},
+                ],
+                [
                     {"text": "🤖 Atur Robot", "callback_data": "cmd:robots"},
+                    {"text": "🧠 Train AI", "callback_data": "cmd:train"},
                 ],
                 [
                     pause_btn,
-                    {"text": "🧠 Train AI", "callback_data": "cmd:train"},
                 ],
             ]
         }
@@ -292,6 +296,39 @@ class TelegramBotController:
 
         self.send_text(chat_id, "\n".join(lines), reply_markup=self.build_main_keyboard())
 
+    def _cmd_audit(self, chat_id: Any) -> None:
+        audit = self.orchestrator.get_audit_summary()
+        eval_n = int(audit.get("evaluated_signals", 0))
+        per_robot = audit.get("per_robot", {})
+        rec_w = audit.get("recommended_weights", {})
+
+        lines = [
+            "🏅 <b>AUDIT PERFORMA &amp; RANKING ROBOT</b>",
+            "━━━━━━━━━━━━━━━━━━━━━━",
+            f"• Sinyal Dievaluasi (&ge;30m) : <b>{eval_n}</b>",
+        ]
+        c_acc = audit.get("consensus_accuracy_pct")
+        if c_acc is not None:
+            lines.append(f"• Akurasi Konsensus BUY/SELL : <b>{c_acc}%</b>")
+
+        if per_robot:
+            lines.append("\n📊 <b>Ranking Akurasi Tiap Robot:</b>")
+            ranked = sorted(per_robot.items(), key=lambda kv: kv[1]["accuracy_pct"], reverse=True)
+            for idx, (rname, st) in enumerate(ranked, 1):
+                rw = rec_w.get(rname)
+                rw_str = f" | Saran bobot: {int(round(rw*100))}%" if rw is not None else ""
+                lines.append(
+                    f"{idx}. <b>{html.escape(rname)}</b>: <b>{st['accuracy_pct']}%</b> "
+                    f"({st['hits']}/{st['total']}){rw_str}"
+                )
+        else:
+            lines.append(
+                "\n<i>Belum cukup sampel historis (&ge;30 menit) untuk menghitung ranking akurasi. "
+                "Biarkan sistem berjalan beberapa jam lalu cek /audit lagi!</i>"
+            )
+
+        self.send_text(chat_id, "\n".join(lines), reply_markup=self.build_main_keyboard())
+
     def _cmd_robots(self, chat_id: Any) -> None:
         text = (
             "🤖 <b>KELOLA ROBOT ANALISA</b>\n"
@@ -360,6 +397,8 @@ class TelegramBotController:
             self._cmd_rekap(chat_id)
         elif cmd in ("/news", "cmd:news"):
             self._cmd_news(chat_id)
+        elif cmd in ("/audit", "cmd:audit"):
+            self._cmd_audit(chat_id)
         elif cmd in ("/robots", "cmd:robots"):
             self._cmd_robots(chat_id)
         elif cmd in ("/pause", "cmd:pause"):

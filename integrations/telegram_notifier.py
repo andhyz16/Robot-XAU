@@ -75,7 +75,7 @@ class TelegramNotifier:
                 ]
             )
 
-        lines.extend(["", "🧠 <b>DETAIL ANALISA 6 ROBOT</b>"])
+        lines.extend(["", f"🧠 <b>DETAIL ANALISA {len(signal.votes)} ROBOT</b>"])
         for v in signal.votes:
             if not v.available:
                 lines.append(f"• {html.escape(v.display_name)}: <i>Offline/NA</i>")

@@ -195,5 +195,8 @@ class TradeSignal:
             "sent_score": _robot_score("sentiment"),
             "vol_dir": _robot_dir("volatility_session"),
             "vol_score": _robot_score("volatility_session"),
+            "smc_dir": _robot_dir("smc_liquidity"),
+            "smc_score": _robot_score("smc_liquidity"),
+            "audit_dir": _robot_dir("performance_auditor"),
             "summary": self.summary_text[:220],
         }

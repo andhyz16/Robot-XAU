@@ -26,7 +26,9 @@ from robots.base import BaseRobot
 from robots.fundamental_robot import FundamentalRobot
 from robots.intermarket_robot import IntermarketRobot
 from robots.neural_network_robot import NeuralNetworkRobot
+from robots.performance_auditor_robot import PerformanceAuditorRobot
 from robots.sentiment_robot import SentimentRobot
+from robots.smc_robot import SMCLiquidityRobot
 from robots.technical_robot import TechnicalRobot
 from robots.volatility_session_robot import VolatilitySessionRobot
 
@@ -51,10 +53,12 @@ class GoldTradingOrchestrator:
         self.robots: List[BaseRobot] = [
             TechnicalRobot(config),
             NeuralNetworkRobot(config),
+            SMCLiquidityRobot(config),
             FundamentalRobot(config),
             IntermarketRobot(config),
             SentimentRobot(config),
             VolatilitySessionRobot(config),
+            PerformanceAuditorRobot(config),
         ]
         self.enabled_robots: Dict[str, bool] = {r.name: True for r in self.robots}
         self.consensus = ConsensusEngine(config)
@@ -200,6 +204,13 @@ class GoldTradingOrchestrator:
                 if v.robot_name == "fundamental":
                     return dict(v.details or {})
         return {"imminent_high_impact": [], "upcoming_6h": [], "recent_surprises": []}
+
+    def get_audit_summary(self) -> Dict[str, Any]:
+        if self.last_signal is not None:
+            for v in self.last_signal.votes:
+                if v.robot_name == "performance_auditor":
+                    return dict(v.details or {})
+        return {"evaluated_signals": 0, "per_robot": {}, "recommended_weights": {}}
 
     def start_async_training(
         self,

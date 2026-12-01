@@ -6,6 +6,8 @@ const SVG_BOOK = `<svg width="20" height="20" viewBox="0 0 24 24"><rect x="4" y=
 const SVG_SCROLL = `<svg width="20" height="20" viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="11" rx="2" fill="#f3dfb8" stroke="#8a6334" stroke-width="1.5"/><line x1="8" y1="11" x2="16" y2="11" stroke="#8a6334" stroke-width="1.5"/><line x1="8" y1="14" x2="14" y2="14" stroke="#8a6334" stroke-width="1.5"/></svg>`;
 const SVG_TIMER = `<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="13" r="6.5" fill="#f7d06b" stroke="#6e4b17" stroke-width="1.6"/><line x1="12" y1="13" x2="12" y2="9.5" stroke="#6e4b17" stroke-width="1.8" stroke-linecap="round"/><line x1="12" y1="13" x2="15" y2="13" stroke="#c0392b" stroke-width="1.6" stroke-linecap="round"/></svg>`;
 const SVG_GLOBE = `<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="#58a8c9" stroke="#23546b" stroke-width="1.5"/><ellipse cx="12" cy="12" rx="3.2" ry="7" fill="none" stroke="#d6f2ff" stroke-width="1.2"/><line x1="5" y1="12" x2="19" y2="12" stroke="#d6f2ff" stroke-width="1.2"/></svg>`;
+const SVG_DIAMOND = `<svg width="20" height="20" viewBox="0 0 24 24"><polygon points="12,4 20,10 12,20 4,10" fill="#a78bfa" stroke="#432874" stroke-width="1.5"/><line x1="4" y1="10" x2="20" y2="10" stroke="#ede9fe" stroke-width="1.2"/></svg>`;
+const SVG_CLIPBOARD = `<svg width="20" height="20" viewBox="0 0 24 24"><rect x="6" y="5" width="12" height="15" rx="2" fill="#e8f5e9" stroke="#265947" stroke-width="1.5"/><rect x="9" y="3" width="6" height="3.5" rx="1" fill="#4db690" stroke="#265947" stroke-width="1.2"/><polyline points="9,12 11,14 15,10" fill="none" stroke="#1e825a" stroke-width="1.8" stroke-linecap="round"/></svg>`;
 
 const AGENT_PERSONAS = {
   technical: {
@@ -18,10 +20,18 @@ const AGENT_PERSONAS = {
   },
   neural_network: {
     role: "AI Strategist",
-    deskLabel: "Neural Network desk",
+    deskLabel: "AI Ensemble (NN+GBDT)",
     color: "#5bb963",
     hat: "AI",
     propLeft: SVG_SCROLL,
+    propRight: SVG_PLANT,
+  },
+  smc_liquidity: {
+    role: "SMC Liquidity Hunter",
+    deskLabel: "OB / FVG / Sweep",
+    color: "#8b6ad9",
+    hat: "SMC",
+    propLeft: SVG_DIAMOND,
     propRight: SVG_PLANT,
   },
   fundamental: {
@@ -54,6 +64,14 @@ const AGENT_PERSONAS = {
     color: "#e47b8c",
     hat: "RISK",
     propLeft: SVG_TIMER,
+    propRight: SVG_PLANT,
+  },
+  performance_auditor: {
+    role: "Performance Auditor",
+    deskLabel: "Audit & Coach Desk",
+    color: "#2ea889",
+    hat: "AUDIT",
+    propLeft: SVG_CLIPBOARD,
     propRight: SVG_PLANT,
   },
 };
