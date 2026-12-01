@@ -61,7 +61,8 @@ class TradingConfig:
         default_factory=lambda: [
             s.strip()
             for s in os.getenv(
-                "MT5_SYMBOL_ALIASES", "XAUUSD,XAUUSDm,XAUUSD.a,GOLD,GOLDm,XAUUSDc"
+                "MT5_SYMBOL_ALIASES",
+                "XAUUSD,XAUUSD.vx,XAUUSDm,XAUUSD.a,XAUUSDc,XAUUSD.pro,GOLD,GOLDm",
             ).split(",")
             if s.strip()
         ]

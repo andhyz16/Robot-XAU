@@ -162,6 +162,24 @@ class MarketDataProvider:
                 if not info.visible:
                     mt5.symbol_select(sym, True)
                 return sym
+
+        # Auto-discover broker-specific Gold symbols (e.g., XAUUSD.vx, XAUUSD.r, XAUUSD_i, GOLD.pro)
+        for pattern in ("*XAUUSD*", "*XAU*USD*", "*GOLD*"):
+            try:
+                matched = mt5.symbols_get(pattern)
+            except Exception:
+                matched = None
+            if not matched:
+                continue
+            # Prefer visible Market Watch symbols, then shortest/cleanest name
+            ordered = sorted(
+                matched,
+                key=lambda item: (0 if getattr(item, "visible", False) else 1, len(item.name), item.name),
+            )
+            chosen = ordered[0].name
+            mt5.symbol_select(chosen, True)
+            logger.info("Auto-discovered MT5 Gold symbol: %s", chosen)
+            return chosen
         return None
 
     def _mt5_timeframe(self, mt5, tf: str):

@@ -1,53 +1,60 @@
 /* Interactive Frontend Controller for Gold AI Trading Agent Room */
 
+const SVG_PLANT = `<svg width="20" height="20" viewBox="0 0 24 24"><path d="M7 14h10l-1.5 7h-7z" fill="#c67d46" stroke="#613819" stroke-width="1.5"/><circle cx="12" cy="9" r="4.5" fill="#5da645"/><circle cx="8" cy="11" r="3" fill="#4b8d37"/><circle cx="16" cy="11" r="3" fill="#6eb854"/></svg>`;
+const SVG_MUG = `<svg width="20" height="20" viewBox="0 0 24 24"><rect x="5" y="9" width="10" height="10" rx="2" fill="#e86f5c" stroke="#6e291e" stroke-width="1.5"/><path d="M15 11h2.5a2.5 2.5 0 0 1 0 5H15" fill="none" stroke="#6e291e" stroke-width="1.6"/></svg>`;
+const SVG_BOOK = `<svg width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="6" width="14" height="13" rx="2" fill="#5c8a66" stroke="#2d4c34" stroke-width="1.5"/><line x1="8" y1="6" x2="8" y2="19" stroke="#d8ebd9" stroke-width="1.5"/></svg>`;
+const SVG_SCROLL = `<svg width="20" height="20" viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="11" rx="2" fill="#f3dfb8" stroke="#8a6334" stroke-width="1.5"/><line x1="8" y1="11" x2="16" y2="11" stroke="#8a6334" stroke-width="1.5"/><line x1="8" y1="14" x2="14" y2="14" stroke="#8a6334" stroke-width="1.5"/></svg>`;
+const SVG_TIMER = `<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="13" r="6.5" fill="#f7d06b" stroke="#6e4b17" stroke-width="1.6"/><line x1="12" y1="13" x2="12" y2="9.5" stroke="#6e4b17" stroke-width="1.8" stroke-linecap="round"/><line x1="12" y1="13" x2="15" y2="13" stroke="#c0392b" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+const SVG_GLOBE = `<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="#58a8c9" stroke="#23546b" stroke-width="1.5"/><ellipse cx="12" cy="12" rx="3.2" ry="7" fill="none" stroke="#d6f2ff" stroke-width="1.2"/><line x1="5" y1="12" x2="19" y2="12" stroke="#d6f2ff" stroke-width="1.2"/></svg>`;
+
 const AGENT_PERSONAS = {
   technical: {
     role: "Market Analyst",
     deskLabel: "Market watch (MTF)",
     color: "#3aa0d8",
-    hat: "🎧",
-    propLeft: "☕",
-    propRight: "🪴",
+    hat: "MTF",
+    propLeft: SVG_MUG,
+    propRight: SVG_PLANT,
   },
   neural_network: {
     role: "AI Strategist",
     deskLabel: "Neural Network desk",
     color: "#5bb963",
-    hat: "🧠",
-    propLeft: "📜",
-    propRight: "🪴",
+    hat: "AI",
+    propLeft: SVG_SCROLL,
+    propRight: SVG_PLANT,
   },
   fundamental: {
     role: "Research Analyst",
     deskLabel: "Fundamental & News",
     color: "#6b7fd7",
-    hat: "👓",
-    propLeft: "📚",
-    propRight: "🪴",
+    hat: "USD",
+    propLeft: SVG_BOOK,
+    propRight: SVG_PLANT,
   },
   intermarket: {
     role: "Macro Desk Lead",
     deskLabel: "DXY / Yield / VIX",
     color: "#39b5a6",
-    hat: "🏮",
-    propLeft: "🌐",
-    propRight: "🪴",
+    hat: "DXY",
+    propLeft: SVG_GLOBE,
+    propRight: SVG_PLANT,
   },
   sentiment: {
     role: "Sentiment Scout",
     deskLabel: "Gold News NLP",
     color: "#e09b3e",
-    hat: "📰",
-    propLeft: "☕",
-    propRight: "🪴",
+    hat: "NLP",
+    propLeft: SVG_MUG,
+    propRight: SVG_PLANT,
   },
   volatility_session: {
     role: "Risk Manager",
     deskLabel: "Risk & Session review",
     color: "#e47b8c",
-    hat: "⛑️",
-    propLeft: "⏱️",
-    propRight: "🪴",
+    hat: "RISK",
+    propLeft: SVG_TIMER,
+    propRight: SVG_PLANT,
   },
 };
 
@@ -180,7 +187,7 @@ function createAgentStationElement(vote, candles) {
     <div class="agent-actor-row">
       <div class="agent-chair"></div>
       <div class="agent-avatar" style="background: ${persona.color}">
-        <span class="avatar-hat">${persona.hat}</span>
+        <span class="avatar-badge">${persona.hat}</span>
         <div class="avatar-eyes"><span></span><span></span></div>
         <div class="avatar-cheeks"><span></span><span></span></div>
       </div>
