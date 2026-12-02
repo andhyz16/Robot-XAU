@@ -383,11 +383,18 @@ class TelegramBotController:
                 return
             tr = (result or {}).get("training", {})
             bt = (result or {}).get("backtest", {})
+            promoted = bool((result or {}).get("promoted", True))
+            reason = html.escape(str((result or {}).get("reason", "")))
+            hdr = (
+                "✅ <b>TRAINING SELESAI — MODEL BARU DIAKTIFKAN!</b>"
+                if promoted
+                else "🛡️ <b>TRAINING SELESAI — MODEL LAMA DIPERTAHANKAN</b>"
+            )
             msg = (
-                "✅ <b>TRAINING AI ENSEMBLE SELESAI!</b>\n"
+                f"{hdr}\n"
                 "━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"• Sumber Data : <code>{html.escape(str(tr.get('data_source', '-')))}</code>\n"
-                f"• Directional Acc : <b>{tr.get('directional_accuracy_pct', '--')}%</b>\n"
+                f"• Evaluasi : {reason}\n"
                 f"• Blend Bobot : PyTorch {int(tr.get('blend_nn_weight', 0.5)*100)}% + GBDT {int(tr.get('blend_gbdt_weight', 0.5)*100)}%\n"
                 f"• Backtest Out-of-Sample : <b>{bt.get('total_trades', 0)} trade</b> | Win Rate <b>{bt.get('win_rate_pct', 0)}%</b> | "
                 f"PF <b>{bt.get('profit_factor', 0)}</b> | Return <b>{bt.get('net_return_pct', 0):+.2f}%</b>"

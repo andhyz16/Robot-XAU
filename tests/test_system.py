@@ -344,4 +344,55 @@ def test_smart_abstention_consensus_and_scalping_mode(tmp_path: Path) -> None:
     assert sig.risk_levels is not None and sig.risk_levels.tp2 > sig.risk_levels.entry > sig.risk_levels.stop_loss
 
 
+def test_champion_challenger_and_open_position_guard(tmp_path: Path) -> None:
+    from ai.trainer import train_with_champion_challenger
+
+    cfg = _make_test_config(tmp_path)
+    df = generate_synthetic_gold_ohlcv(bars=450, timeframe="M5", seed=77)
+
+    # 1. Initial run creates & promotes first Champion
+    first = train_with_champion_challenger(
+        df=df,
+        save_path=cfg.nn_model_path,
+        seq_len=24,
+        horizon=10,
+        epochs=4,
+        batch_size=32,
+        device="cpu",
+        data_source="unit_test",
+    )
+    assert first["promoted"] is True
+    assert cfg.nn_model_path.exists()
+
+    # 2. Second run compares Challenger vs Champion on identical latest validation slice
+    second = train_with_champion_challenger(
+        df=df,
+        save_path=cfg.nn_model_path,
+        seq_len=24,
+        horizon=10,
+        epochs=4,
+        batch_size=32,
+        device="cpu",
+        data_source="unit_test",
+    )
+    assert second["champion"] is not None
+    assert second["challenger"] is not None
+    assert isinstance(second["promoted"], bool)
+    assert cfg.nn_model_path.exists()
+    # Temporary challenger file must be cleaned up either way
+    assert not cfg.nn_model_path.with_name(cfg.nn_model_path.stem + "_challenger.pt").exists()
+
+    # 3. Scheduled auto-retrain MUST defer when MT5 has an open position
+    orch = GoldTradingOrchestrator(cfg)
+    cfg.auto_retrain_enabled = True
+    cfg.auto_retrain_interval_hours = 1.0
+    orch.get_mt5_summary = lambda: {"connected": True, "open_count": 1}  # type: ignore
+    orch._read_nn_metrics = lambda: {"trained_at_utc": "2020-01-01T00:00:00+00:00"}  # type: ignore
+
+    check = orch.maybe_run_scheduled_retrain(offline_demo=True)
+    assert check["triggered"] is False
+    assert check["reason"] == "open_positions"
+
+
+
 

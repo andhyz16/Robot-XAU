@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
+import html
 import json
 import logging
 import sys
@@ -13,7 +15,7 @@ import torch
 import uvicorn
 
 from ai.backtester import backtest_neural_network
-from ai.trainer import train_gold_neural_network
+from ai.trainer import train_with_champion_challenger
 from config import TradingConfig, load_config
 from core.data_provider import MarketDataProvider
 from core.models import Direction, TradeSignal
@@ -70,6 +72,7 @@ class GoldTradingOrchestrator:
         self.last_signal: Optional[TradeSignal] = None
         self.last_candles: List[Dict[str, Any]] = []
         self._train_state: Dict[str, Any] = {"running": False, "error": None, "last_result": None}
+        self._last_retrain_attempt_utc: Optional[datetime] = None
 
     def run_single_scan(
         self,
@@ -235,14 +238,24 @@ class GoldTradingOrchestrator:
         self,
         offline_demo: bool = False,
         on_complete: Any = None,
+        bars: Optional[int] = None,
+        epochs: Optional[int] = None,
     ) -> Dict[str, Any]:
         if self._train_state["running"]:
-            return {"started": False, "message": "Training Neural Network sedang berjalan..."}
+            return {"started": False, "message": "Training AI Ensemble sedang berjalan..."}
+
+        use_bars = bars or self.config.auto_retrain_bars
+        use_epochs = epochs or self.config.auto_retrain_epochs
 
         def _worker() -> None:
             self._train_state = {"running": True, "error": None, "last_result": None}
             try:
-                res = self.train_model(bars=6000, epochs=28, offline_demo=offline_demo)
+                res = self.train_model(
+                    bars=use_bars,
+                    epochs=use_epochs,
+                    offline_demo=offline_demo,
+                    force_promote=False,
+                )
                 self._train_state = {"running": False, "error": None, "last_result": res}
                 self.run_single_scan(offline_demo=offline_demo, notify=False)
                 if callable(on_complete):
@@ -254,7 +267,63 @@ class GoldTradingOrchestrator:
                     on_complete(None, str(exc))
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"started": True, "message": "Training AI Ensemble (PyTorch + GBDT) dimulai di background."}
+        return {
+            "started": True,
+            "message": "Training AI Ensemble (Champion vs Challenger) dimulai di background.",
+        }
+
+    def maybe_run_scheduled_retrain(
+        self,
+        offline_demo: bool = False,
+        on_complete: Any = None,
+    ) -> Dict[str, Any]:
+        """
+        Safely trigger periodic auto-retrain ONLY when:
+          1. AUTO_RETRAIN_ENABLED=true
+          2. No training is currently running
+          3. Model age >= AUTO_RETRAIN_INTERVAL_HOURS (default 24h)
+          4. Zero open positions in MT5 (protects VPS CPU during live Trailing Stop / TP Runner)
+        """
+        if not self.config.auto_retrain_enabled:
+            return {"triggered": False, "reason": "disabled"}
+        if self._train_state.get("running"):
+            return {"triggered": False, "reason": "already_running"}
+
+        now_utc = datetime.now(timezone.utc)
+        interval = timedelta(hours=max(1.0, float(self.config.auto_retrain_interval_hours)))
+
+        # Avoid retrying too rapidly if a previous attempt happened recently
+        if self._last_retrain_attempt_utc and (now_utc - self._last_retrain_attempt_utc) < interval:
+            return {"triggered": False, "reason": "cooldown"}
+
+        metrics = self._read_nn_metrics()
+        trained_str = str(metrics.get("trained_at_utc", "")).strip()
+        if trained_str:
+            try:
+                trained_dt = datetime.fromisoformat(trained_str.replace("Z", "+00:00"))
+                if trained_dt.tzinfo is None:
+                    trained_dt = trained_dt.replace(tzinfo=timezone.utc)
+                if (now_utc - trained_dt) < interval:
+                    return {"triggered": False, "reason": "model_still_fresh"}
+            except ValueError:
+                pass
+
+        # CRITICAL SAFETY GUARD: Never steal CPU from MT5 while a live trade is open!
+        mt5_info = self.get_mt5_summary()
+        if mt5_info.get("connected") and int(mt5_info.get("open_count", 0)) > 0:
+            logger.info(
+                "Smart Auto-Retrain ditunda: masih ada %d posisi MT5 terbuka (menjaga CPU untuk Trailing/TP Runner).",
+                int(mt5_info["open_count"]),
+            )
+            return {"triggered": False, "reason": "open_positions"}
+
+        self._last_retrain_attempt_utc = now_utc
+        logger.info("Smart Auto-Retrain dimulai (interval %.1fh tercapai & 0 posisi MT5 aktif).", self.config.auto_retrain_interval_hours)
+        res = self.start_async_training(
+            offline_demo=offline_demo,
+            on_complete=on_complete,
+        )
+        return {"triggered": bool(res.get("started")), "reason": "started"}
 
     def send_latest_telegram(self) -> Dict[str, Any]:
         if self.last_signal is None:
@@ -267,23 +336,36 @@ class GoldTradingOrchestrator:
         ok = self.telegram.send_signal(self.last_signal, force=True)
         return {"sent": ok, "message": "Terkirim ke Telegram" if ok else "Gagal menghubungi Telegram API"}
 
-    def train_model(self, bars: int = 2500, epochs: int = 28, offline_demo: bool = False) -> dict:
+    def train_model(
+        self,
+        bars: int = 2500,
+        epochs: int = 28,
+        offline_demo: bool = False,
+        force_promote: bool = False,
+    ) -> dict:
         df, source = self.data_provider.fetch_training_history(
             timeframe=self.config.primary_tf,
             bars=bars,
             offline_demo=offline_demo,
         )
-        logger.info("Training HybridGoldNet on %d bars (%s) from %s", len(df), self.config.primary_tf, source)
-        metrics = train_gold_neural_network(
+        logger.info(
+            "Training AI Ensemble (Champion vs Challenger) on %d bars (%s) from %s",
+            len(df),
+            self.config.primary_tf,
+            source,
+        )
+        cc_res = train_with_champion_challenger(
             df=df,
             save_path=self.config.nn_model_path,
             seq_len=self.config.nn_sequence_length,
             epochs=epochs,
             device=self.config.nn_device,
             data_source=source,
+            force_promote=force_promote,
         )
         bt = backtest_neural_network(df=df, model_path=self.config.nn_model_path)
-        return {"training": metrics, "backtest": bt}
+        cc_res["backtest"] = bt
+        return cc_res
 
     def run_backtest(self, bars: int = 2500, offline_demo: bool = False) -> dict:
         if not self.config.nn_model_path.exists():
@@ -340,6 +422,36 @@ def print_signal_report(signal: TradeSignal) -> None:
 def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = False) -> None:
     stop_event = threading.Event()
 
+    tg_bot = TelegramBotController(
+        config=orchestrator.config,
+        orchestrator=orchestrator,
+        offline_demo=offline_demo,
+    )
+
+    def _notify_retrain_result(result: Optional[Dict[str, Any]], err: Optional[str]) -> None:
+        if not tg_bot.enabled:
+            return
+        chat_id = orchestrator.config.telegram_chat_id
+        if err:
+            tg_bot.send_text(chat_id, f"❌ <b>Smart Auto-Retrain Gagal:</b>\n<code>{html.escape(err)}</code>")
+            return
+        promoted = bool((result or {}).get("promoted", False))
+        reason = html.escape(str((result or {}).get("reason", "")))
+        bt = (result or {}).get("backtest", {})
+        hdr = (
+            "✅ <b>AUTO-RETRAIN: MODEL BARU DIAKTIFKAN!</b>"
+            if promoted
+            else "🛡️ <b>AUTO-RETRAIN: MODEL LAMA DIPERTAHANKAN</b>"
+        )
+        msg = (
+            f"{hdr}\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Hasil Evaluasi : {reason}\n"
+            f"• Backtest Out-of-Sample : <b>{bt.get('total_trades', 0)} trade</b> | "
+            f"Win Rate <b>{bt.get('win_rate_pct', 0)}%</b> | PF <b>{bt.get('profit_factor', 0)}</b>"
+        )
+        tg_bot.send_text(chat_id, msg, reply_markup=tg_bot.build_main_keyboard())
+
     def _scanner_loop() -> None:
         elapsed = 0
         while not stop_event.is_set():
@@ -353,6 +465,10 @@ def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = 
             try:
                 sig = orchestrator.run_single_scan(offline_demo=offline_demo, notify=True)
                 print_signal_report(sig)
+                orchestrator.maybe_run_scheduled_retrain(
+                    offline_demo=offline_demo,
+                    on_complete=_notify_retrain_result,
+                )
             except Exception as exc:
                 logger.exception("Error during periodic Gold scan: %s", exc)
 
@@ -366,11 +482,6 @@ def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = 
     worker = threading.Thread(target=_scanner_loop, daemon=True)
     worker.start()
 
-    tg_bot = TelegramBotController(
-        config=orchestrator.config,
-        orchestrator=orchestrator,
-        offline_demo=offline_demo,
-    )
     if tg_bot.start_background():
         logger.info("Telegram Interactive Menu Bot AKTIF (kirim /menu di Telegram HP Anda)")
 

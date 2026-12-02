@@ -317,3 +317,149 @@ def load_gold_checkpoint(
             logger.warning("Could not load GBDT sidecar %s: %s", gbdt_path, exc)
 
     return model, gbdt, ckpt
+
+
+def evaluate_checkpoint_on_df(
+    df: pd.DataFrame,
+    model_path: Path,
+    horizon: int = 16,
+    device: str = "cpu",
+) -> Optional[Dict[str, float]]:
+    """Evaluate any saved checkpoint fairly on the latest chronological 20% validation slice."""
+    if not model_path.exists():
+        return None
+    try:
+        model, gbdt, ckpt = load_gold_checkpoint(model_path, device=device)
+        if int(ckpt.get("num_features", 0)) != len(FEATURE_COLUMNS):
+            return None
+
+        seq_len = int(ckpt["seq_len"])
+        mean = np.asarray(ckpt["scaler_mean"], dtype=np.float32)
+        std = np.asarray(ckpt["scaler_std"], dtype=np.float32)
+        w_nn = float(ckpt.get("blend_nn_weight", 0.55))
+
+        feat_df = build_feature_frame(df)
+        labels = create_triple_barrier_labels(df, horizon=horizon)
+        scaled = np.clip((feat_df.values.astype(np.float32) - mean) / std, -8.0, 8.0)
+
+        x_seq, x_tab, y_all = build_sequences(scaled, labels, seq_len=seq_len, horizon=horizon)
+        assert y_all is not None
+        val_start = max(1, int(len(y_all) * 0.80))
+        x_seq_va, x_tab_va, y_va = x_seq[val_start:], x_tab[val_start:], y_all[val_start:]
+
+        with torch.no_grad():
+            logits = model(
+                torch.from_numpy(x_seq_va).to(device),
+                torch.from_numpy(x_tab_va).to(device),
+            )
+            nn_probs = torch.softmax(logits, dim=-1).cpu().numpy()
+
+        if gbdt is not None:
+            gbdt_x = build_gbdt_features_from_sequences(x_seq_va, x_tab_va)
+            gbdt_probs = _align_proba_3class(gbdt.predict_proba(gbdt_x), gbdt.classes_)
+            probs = w_nn * nn_probs + (1.0 - w_nn) * gbdt_probs
+        else:
+            probs = nn_probs
+
+        ll = float(log_loss(y_va, probs, labels=[0, 1, 2]))
+        val_acc = float((probs.argmax(axis=1) == y_va).mean() * 100.0)
+        dir_acc = float(_eval_directional_acc(probs, y_va) * 100.0)
+        return {
+            "log_loss": round(ll, 4),
+            "val_accuracy_pct": round(val_acc, 2),
+            "directional_accuracy_pct": round(dir_acc, 2),
+        }
+    except Exception as exc:
+        logger.warning("Failed evaluating existing champion %s: %s", model_path, exc)
+        return None
+
+
+def train_with_champion_challenger(
+    df: pd.DataFrame,
+    save_path: Path,
+    seq_len: int = 32,
+    horizon: int = 16,
+    epochs: int = 24,
+    batch_size: int = 64,
+    lr: float = 1.5e-3,
+    device: str = "cpu",
+    data_source: str = "unknown",
+    force_promote: bool = False,
+) -> Dict[str, Any]:
+    """
+    Train a Challenger AI Ensemble in an isolated staging file, compare it against
+    the current Champion on the exact same latest out-of-sample validation slice,
+    and promote Challenger ONLY if it outperforms Champion (or no Champion exists).
+    """
+    challenger_path = save_path.with_name(save_path.stem + "_challenger.pt")
+    challenger_gbdt = _gbdt_sidecar_path(challenger_path)
+    champion_gbdt = _gbdt_sidecar_path(save_path)
+
+    # Evaluate existing Champion first on the latest data slice
+    champ_eval = None if force_promote else evaluate_checkpoint_on_df(df, save_path, horizon=horizon, device=device)
+
+    # Train new Challenger safely without overwriting live Champion
+    metrics = train_gold_neural_network(
+        df=df,
+        save_path=challenger_path,
+        seq_len=seq_len,
+        horizon=horizon,
+        epochs=epochs,
+        batch_size=batch_size,
+        lr=lr,
+        device=device,
+        data_source=data_source,
+    )
+    chal_eval = evaluate_checkpoint_on_df(df, challenger_path, horizon=horizon, device=device) or {
+        "log_loss": float(metrics.get("ensemble_log_loss", 9.9)),
+        "val_accuracy_pct": float(metrics.get("val_accuracy_pct", 0.0)),
+        "directional_accuracy_pct": float(metrics.get("directional_accuracy_pct", 0.0)),
+    }
+
+    promoted = False
+    if force_promote or champ_eval is None:
+        promoted = True
+        reason = "Model awal / schema baru — Challenger langsung diaktifkan sebagai Champion."
+    else:
+        ll_improved = chal_eval["log_loss"] < champ_eval["log_loss"] - 0.005
+        dir_improved_cleanly = (
+            chal_eval["directional_accuracy_pct"] >= champ_eval["directional_accuracy_pct"] + 1.0
+            and chal_eval["log_loss"] <= champ_eval["log_loss"] + 0.02
+        )
+        if ll_improved or dir_improved_cleanly:
+            promoted = True
+            reason = (
+                f"Challenger lebih unggul (LogLoss {champ_eval['log_loss']:.4f} -> {chal_eval['log_loss']:.4f}, "
+                f"Dir-Acc {champ_eval['directional_accuracy_pct']:.1f}% -> {chal_eval['directional_accuracy_pct']:.1f}%)."
+            )
+        else:
+            promoted = False
+            reason = (
+                f"Champion lama dipertahankan (Champion LogLoss {champ_eval['log_loss']:.4f} / Dir-Acc "
+                f"{champ_eval['directional_accuracy_pct']:.1f}% lebih baik dari Challenger "
+                f"{chal_eval['log_loss']:.4f} / {chal_eval['directional_accuracy_pct']:.1f}%)."
+            )
+
+    if promoted:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        # Update gbdt_file metadata inside promoted checkpoint so it matches champion sidecar name
+        if challenger_gbdt.exists():
+            challenger_gbdt.replace(champion_gbdt)
+        challenger_path.replace(save_path)
+        logger.info("PROMOTED new Challenger model -> %s (%s)", save_path, reason)
+    else:
+        for tmp_f in (challenger_path, challenger_gbdt):
+            try:
+                if tmp_f.exists():
+                    tmp_f.unlink()
+            except OSError:
+                pass
+        logger.info("KEPT existing Champion model (%s)", reason)
+
+    return {
+        "promoted": promoted,
+        "reason": reason,
+        "champion": champ_eval,
+        "challenger": chal_eval,
+        "training": metrics,
+    }

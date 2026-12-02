@@ -149,12 +149,16 @@ class TradingConfig:
     bridge_port: int = field(default_factory=lambda: _env_int("BRIDGE_PORT", 8787))
     bridge_api_key: str = field(default_factory=lambda: os.getenv("BRIDGE_API_KEY", "gold-ai-local-secret-change-me"))
 
-    # Neural Network Configuration
+    # Neural Network & Smart Auto-Retrain Configuration
     nn_model_path: Path = field(
         default_factory=lambda: BASE_DIR / os.getenv("NN_MODEL_PATH", "artifacts/models/gold_hybrid_nn.pt")
     )
     nn_sequence_length: int = field(default_factory=lambda: _env_int("NN_SEQUENCE_LENGTH", 32))
     nn_device: str = field(default_factory=lambda: os.getenv("NN_DEVICE", "cpu"))
+    auto_retrain_enabled: bool = field(default_factory=lambda: _env_bool("AUTO_RETRAIN_ENABLED", True))
+    auto_retrain_interval_hours: float = field(default_factory=lambda: _env_float("AUTO_RETRAIN_INTERVAL_HOURS", 24.0))
+    auto_retrain_bars: int = field(default_factory=lambda: _env_int("AUTO_RETRAIN_BARS", 6000))
+    auto_retrain_epochs: int = field(default_factory=lambda: _env_int("AUTO_RETRAIN_EPOCHS", 24))
 
     # General Data & Storage
     use_public_fallback: bool = field(default_factory=lambda: _env_bool("USE_PUBLIC_FALLBACK", True))
