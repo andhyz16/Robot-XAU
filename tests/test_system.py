@@ -394,5 +394,56 @@ def test_champion_challenger_and_open_position_guard(tmp_path: Path) -> None:
     assert check["reason"] == "open_positions"
 
 
+def test_anti_counter_trend_gate_and_sentiment_non_blocking(tmp_path: Path) -> None:
+    import numpy as np
+    import pandas as pd
+
+    cfg = _make_test_config(tmp_path)
+    cfg.apply_trading_mode("scalping")
+    provider = MarketDataProvider(cfg)
+    ctx = provider.get_market_context(bars=220, offline_demo=True)
+
+    # Craft an unmistakable strong H1 & M15 bull rally (like Gold 3586 -> 3736)
+    for tf in (cfg.primary_tf, cfg.trend_tf, cfg.confirm_tf):
+        df = ctx.candles[tf].copy()
+        n = len(df)
+        ramp = np.linspace(3580.0, 3736.0, n)
+        df["open"] = ramp - 0.8
+        df["close"] = ramp
+        df["high"] = ramp + 2.0
+        df["low"] = ramp - 1.8
+        ctx.candles[tf] = df
+    ctx.bid = 3736.0
+    ctx.ask = 3736.3
+
+    engine = ConsensusEngine(cfg)
+
+    # Case A: Counter-trend SELL during strong H1 bull rally MUST be blocked!
+    sell_votes = [
+        RobotVote("technical", "Tech", Direction.SELL, 0.10, 0.78, 0.12, 78.0, -0.70, True, False, "", "Pullback"),
+        RobotVote("neural_network", "AI", Direction.SELL, 0.15, 0.70, 0.15, 70.0, -0.55, True, False, "", "AI Sell"),
+        RobotVote("sentiment", "Sent", Direction.SELL, 0.10, 0.65, 0.25, 65.0, -0.50, True, False, "", "Bearish news"),
+    ]
+    sig_sell = engine.aggregate(ctx, sell_votes)
+    assert sig_sell.auto_trade_allowed is False
+    assert "Anti-Lawan Tren" in sig_sell.blocked_reason
+
+    # Case B: With-trend Technical BUY +75% MUST NOT be paralyzed by tiny 4% Sentiment SELL!
+    buy_votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.80, 0.08, 0.12, 80.0, 0.75, True, False, "", "Strong Bull"),
+        RobotVote("neural_network", "AI", Direction.WAIT, 0.36, 0.34, 0.30, 36.0, 0.02, True, False, "", "Neutral"),
+        RobotVote("smc_liquidity", "SMC", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.0, True, False, "", "No sweep"),
+        RobotVote("fundamental", "Fund", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.0, True, False, "", "No news"),
+        RobotVote("intermarket", "Macro", Direction.WAIT, 0.10, 0.10, 0.80, 80.0, 0.0, True, False, "", "Flat"),
+        RobotVote("sentiment", "Sent", Direction.SELL, 0.15, 0.60, 0.25, 60.0, -0.45, True, False, "", "Minor bear news"),
+        RobotVote("volatility_session", "Vol", Direction.BUY, 0.58, 0.14, 0.28, 58.0, 0.35, True, False, "", "Bull impulse"),
+    ]
+    sig_buy = engine.aggregate(ctx, buy_votes)
+    assert sig_buy.decision == Direction.BUY
+    assert sig_buy.final_confidence >= 60.0
+    assert sig_buy.auto_trade_allowed is True
+
+
+
 
 

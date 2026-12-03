@@ -118,13 +118,13 @@ class TradingConfig:
     # Robot Base Weights (7 voting robots sum = 1.00; performance_auditor = 0.00 advisory coach)
     robot_weights: Dict[str, float] = field(
         default_factory=lambda: {
-            "technical": 0.24,
-            "neural_network": 0.23,
-            "smc_liquidity": 0.15,
-            "intermarket": 0.13,
-            "fundamental": 0.10,
-            "sentiment": 0.08,
+            "technical": 0.30,
+            "neural_network": 0.22,
+            "smc_liquidity": 0.16,
+            "intermarket": 0.12,
+            "fundamental": 0.09,
             "volatility_session": 0.07,
+            "sentiment": 0.04,
             "performance_auditor": 0.00,
         }
     )

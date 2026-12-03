@@ -61,29 +61,31 @@ input int                 InpFinishHour       = 22;      // Jam selesai trading 
 
 input group "=== 3. Take Profit & Stop Loss (1 Pip XAU = $0.10 = 10 pts) ==="
 input ENUM_SLTP_MODE      InpSlTpMode         = SLTP_FIXED_PIPS;
-input double              InpTakeProfitPips   = 250.0;   // TakeProfit, pip (250 pip = $25.00)
-input double              InpStopLossPips     = 400.0;   // StopLoss, pip (400 pip = $40.00)
+input double              InpTakeProfitPips   = 200.0;   // TakeProfit, pip (200 pip = $20.00 | RR 1:1.67)
+input double              InpStopLossPips     = 120.0;   // StopLoss, pip (120 pip = $12.00 | Hemat Risiko!)
 input ENUM_TP_TARGET      InpTpTarget         = TP_TARGET_2; // Target TP jika mode Python Dinamis
 
-input group "=== 4. Manajemen Risiko & Lot ==="
+input group "=== 4. Manajemen Risiko, Lot & Circuit Breaker ==="
 input bool                InpUseRiskSizing    = false;   // Hitung lot otomatis berbasis % risiko SL
 input double              InpRiskPercent      = 1.0;     // Risiko per trade (% dari Balance)
 input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk Sizing = false (Aman Cent: 0.01)
-input double              InpMaxLot           = 0.05;    // Batas maksimal lot pengaman (Cent 1000 USC: 0.02-0.05)
-input double              InpMaxDailyLossPct  = 5.0;     // Stop Auto-Trade jika rugi harian >= % ini
+input double              InpMaxLot           = 0.03;    // Batas maksimal lot pengaman (Cent 1000 USC: 0.02-0.03)
+input double              InpMaxDailyLossPct  = 3.0;     // Stop Auto-Trade jika rugi harian >= % ini (3% = 30 USC)
+input int                 InpMaxConsecLosses  = 2;       // Circuit Breaker: istirahat setelah X kali loss beruntun
+input int                 InpLossCooldownMin  = 120;     // Lama istirahat Circuit Breaker (menit)
 
 input group "=== 5. Breakeven, Trailing & TP Runner (Pips & Points) ==="
-input bool                InpUseBreakeven     = false;   // Pindahkan SL ke Breakeven terpisah (Opsional)
-input double              InpBeTriggerPips    = 120.0;   // Profit minimal (pip) untuk aktivasi BE
-input double              InpBeLockPips       = 10.0;    // Kunci profit (pip) saat BE aktif
+input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit tercapai
+input double              InpBeTriggerPips    = 80.0;    // Profit minimal (pip) untuk aktivasi BE ($8.00)
+input double              InpBeLockPips       = 15.0;    // Kunci profit (pip) saat BE aktif (+$1.50)
 input bool                InpUseTrailingStop  = true;    // Trailing On/Off
-input double              InpTrailFromPips    = 160.0;   // Trailing From, pip (160 pip = $16.00)
-input double              InpTrailDistPips    = 160.0;   // Trailing Distance, pip (160 pip = $16.00)
+input double              InpTrailFromPips    = 110.0;   // Trailing From, pip (110 pip = $11.00)
+input double              InpTrailDistPips    = 75.0;    // Trailing Distance, pip (75 pip = $7.50)
 input double              InpTrailStepPoints  = 5.0;     // Trailing Step, point (minimal geser SL)
 input bool                InpUseTpExtension   = true;    // Aktifkan TP Runner (Geser TP maju saat dekat TP)
-input double              InpTpExtTriggerPips = 30.0;    // Jarak sisa ke TP (pip) untuk memicu geser TP
-input double              InpTpExtStepPips    = 150.0;   // Tambahan jarak TP maju (pip) tiap ekstensi (+$15)
-input double              InpTpExtLockPips    = 80.0;    // Tarik SL mengunci profit di belakang harga (pip)
+input double              InpTpExtTriggerPips = 25.0;    // Jarak sisa ke TP (pip) untuk memicu geser TP
+input double              InpTpExtStepPips    = 120.0;   // Tambahan jarak TP maju (pip) tiap ekstensi (+$12)
+input double              InpTpExtLockPips    = 65.0;    // Tarik SL mengunci profit di belakang harga (pip)
 input int                 InpMaxTpExtensions  = 3;       // Maksimal kali geser TP per trade (0 = tanpa batas)
 
 input group "=== 6. Identitas & Tampilan ==="
@@ -417,6 +419,54 @@ double GetTodayProfitLoss()
    return realized + floating;
 }
 
+bool IsConsecutiveLossCooldown(int &remainMinutes)
+{
+   remainMinutes = 0;
+   if(InpMaxConsecLosses <= 0 || InpLossCooldownMin <= 0) return false;
+
+   datetime lookback = TimeCurrent() - (datetime)(86400 * 3);
+   if(!HistorySelect(lookback, TimeCurrent())) return false;
+
+   int total = HistoryDealsTotal();
+   int consecLosses = 0;
+   datetime lastLossTime = 0;
+
+   for(int i = total - 1; i >= 0; i--)
+   {
+      ulong dealTicket = HistoryDealGetTicket(i);
+      if(dealTicket == 0) continue;
+      if((ulong)HistoryDealGetInteger(dealTicket, DEAL_MAGIC) != InpMagicNumber) continue;
+      long entry = HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+      if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT) continue;
+
+      double pnl = HistoryDealGetDouble(dealTicket, DEAL_PROFIT)
+                 + HistoryDealGetDouble(dealTicket, DEAL_SWAP)
+                 + HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+      if(pnl < 0.0)
+      {
+         consecLosses++;
+         if(lastLossTime == 0)
+            lastLossTime = (datetime)HistoryDealGetInteger(dealTicket, DEAL_TIME);
+      }
+      else
+      {
+         break;
+      }
+   }
+
+   if(consecLosses >= InpMaxConsecLosses && lastLossTime > 0)
+   {
+      long elapsedSec = (long)(TimeCurrent() - lastLossTime);
+      long coolSec    = (long)InpLossCooldownMin * 60;
+      if(elapsedSec < coolSec)
+      {
+         remainMinutes = (int)MathCeil((coolSec - elapsedSec) / 60.0);
+         return true;
+      }
+   }
+   return false;
+}
+
 double CalculateLotSize(const double slDistancePrice)
 {
    double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
@@ -720,7 +770,16 @@ void ProcessSignalExecution()
    double maxLossMoney = balance * (InpMaxDailyLossPct / 100.0);
    if(todayPnL <= -maxLossMoney)
    {
-      g_lastStatusMsg = StringFormat("Batas Rugi Harian tercapai (%.2f USD)", todayPnL);
+      g_lastStatusMsg = StringFormat("Batas Rugi Harian tercapai (%.2f)", todayPnL);
+      return;
+   }
+
+   // Consecutive-loss Circuit Breaker (prevents repeated counter-trend losses!)
+   int coolRemainMin = 0;
+   if(IsConsecutiveLossCooldown(coolRemainMin))
+   {
+      g_lastStatusMsg = StringFormat("CIRCUIT BREAKER: %d loss beruntun - jeda %d menit",
+                                     InpMaxConsecLosses, coolRemainMin);
       return;
    }
 

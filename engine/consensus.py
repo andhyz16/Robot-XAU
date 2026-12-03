@@ -1,10 +1,11 @@
-"""Master Consensus Aggregator with Smart Abstention Weighting for Gold (XAUUSD)."""
+"""Master Consensus Aggregator with Smart Abstention & Higher-Timeframe Anti-Counter-Trend Gate."""
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Tuple
 
 from config import TradingConfig
+from core.indicators import adx, ema
 from core.models import Direction, MarketContext, RobotVote, TradeSignal
 from engine.risk_manager import RiskManager
 
@@ -21,16 +22,56 @@ EVENT_DRIVEN_ROBOTS = {
 class ConsensusEngine:
     """
     Combines votes from all robots with:
-      1. Smart Abstention Weighting: Event-driven robots that have no active event
-         reduce their abstention weight so they do not artificially trap signals in WAIT.
-      2. Confluence Boost / Conflict Guard: Strong directional alignment raises
-         conviction into 60%-85%+; genuine BUY-vs-SELL conflict stays safely in WAIT.
-      3. Veto Safety Gates: High-Impact USD News Blackout and Rollover still veto auto-trade.
+      1. Higher-Timeframe Trend Gate (H1/H4): Blocks counter-trend Auto-Trade entries
+         against a strong prevailing Gold trend (prevents repeated SELLs into a bull rally).
+      2. Smart Abstention Weighting: Abstaining event-driven robots reduce weight to 0.22x.
+      3. Weight-Aware Dominance & Conflict Guard: Tiny-weight robots (e.g. Sentiment 4%)
+         cannot paralyze a strong Technical + Trend alignment, while genuine heavyweight
+         conflicts (Technical vs AI Ensemble) stay safely in WAIT.
     """
 
     def __init__(self, config: TradingConfig):
         self.config = config
         self.risk_manager = RiskManager(config)
+
+    def _detect_htf_trend(self, context: MarketContext) -> Tuple[str, str]:
+        """
+        Inspect confirmation & trend timeframes to identify strong macro intraday trend.
+        Returns (regime, description) where regime is 'STRONG_BULL', 'STRONG_BEAR', or 'NEUTRAL'.
+        """
+        confirm_df = context.candles.get(context.confirm_tf)
+        trend_df = context.candles.get(context.trend_tf)
+        target_df = confirm_df if (confirm_df is not None and len(confirm_df) >= 55) else trend_df
+        tf_label = context.confirm_tf if (confirm_df is not None and len(confirm_df) >= 55) else context.trend_tf
+
+        if target_df is None or len(target_df) < 55:
+            return "NEUTRAL", "HTF data kurang"
+
+        close = target_df["close"]
+        c_now = float(close.iloc[-1])
+        e21 = float(ema(close, 21).iloc[-1])
+        e50 = float(ema(close, 50).iloc[-1])
+        e21_prev = float(ema(close, 21).iloc[-4])
+        adx_series, pdi_s, mdi_s = adx(target_df, 14)
+        adx_val = float(adx_series.iloc[-1])
+        pdi = float(pdi_s.iloc[-1])
+        mdi = float(mdi_s.iloc[-1])
+
+        # Also check secondary trend_df confirmation when available
+        t_bull = True
+        t_bear = True
+        if trend_df is not None and len(trend_df) >= 55 and trend_df is not target_df:
+            tc = trend_df["close"]
+            te21 = float(ema(tc, 21).iloc[-1])
+            te50 = float(ema(tc, 50).iloc[-1])
+            t_bull = float(tc.iloc[-1]) >= te50 and te21 >= te50
+            t_bear = float(tc.iloc[-1]) <= te50 and te21 <= te50
+
+        if c_now > e21 > e50 and e21 >= e21_prev and adx_val >= 19.0 and pdi > mdi and t_bull:
+            return "STRONG_BULL", f"{tf_label} UPTREND kuat (EMA21>EMA50, ADX {adx_val:.1f})"
+        if c_now < e21 < e50 and e21 <= e21_prev and adx_val >= 19.0 and mdi > pdi and t_bear:
+            return "STRONG_BEAR", f"{tf_label} DOWNTREND kuat (EMA21<EMA50, ADX {adx_val:.1f})"
+        return "NEUTRAL", f"{tf_label} transisi/ranging (ADX {adx_val:.1f})"
 
     def aggregate(self, context: MarketContext, votes: List[RobotVote]) -> TradeSignal:
         active_votes = [v for v in votes if v.available]
@@ -59,10 +100,9 @@ class ConsensusEngine:
                 summary_text="Semua robot analisa sedang tidak tersedia.",
             )
 
-        # Smart Abstention Weighting:
-        # Robots with 0.0 configured weight (e.g., performance_auditor) stay advisory (0.0).
-        # Event-driven robots currently abstaining (WAIT & |score| < 0.14) scale down to 0.22x
-        # so they don't dilute active directional signals from Technical/AI/SMC.
+        htf_regime, htf_desc = self._detect_htf_trend(context)
+
+        # Smart Abstention Weighting
         effective_weights = {}
         has_any_directional = any(v.direction in (Direction.BUY, Direction.SELL) for v in active_votes)
 
@@ -93,19 +133,20 @@ class ConsensusEngine:
             neutral_acc += v.neutral_prob * w
             score_acc += v.score * w
 
-        # Agreement factor among directional voters
+        # Agreement / Conflict logic weighted strictly by effective robot weights
         directional_votes = [
-            v for v in active_votes
+            v
+            for v in active_votes
             if v.direction in (Direction.BUY, Direction.SELL) and effective_weights[v.robot_name] > 0.0
         ]
         if len(directional_votes) >= 2:
             bull_w = sum(effective_weights[v.robot_name] for v in directional_votes if v.direction == Direction.BUY)
             bear_w = sum(effective_weights[v.robot_name] for v in directional_votes if v.direction == Direction.SELL)
             total_dir_w = max(bull_w + bear_w, 1e-6)
-            alignment = abs(bull_w - bear_w) / total_dir_w  # 1.0 = unanimous, 0.0 = 50/50 conflict
+            alignment = abs(bull_w - bear_w) / total_dir_w
 
-            if alignment >= 0.70:
-                # Unanimous or strong majority agreement -> shift neutral mass into consensus direction
+            if alignment >= 0.62:
+                # Clear weighted majority (tiny 4% sentiment cannot block a 30% Technical trend!)
                 boost = 0.24 * alignment
                 if bull_w > bear_w:
                     shift = min(neutral_acc * 0.72, boost)
@@ -116,21 +157,30 @@ class ConsensusEngine:
                     sell_acc += shift
                     neutral_acc -= shift
             elif alignment < 0.35:
-                # Direct head-to-head conflict between directional robots -> stay safe in WAIT
+                # Genuine heavyweight conflict -> stay safely in WAIT
                 penalty = 0.28 * (1.0 - alignment)
                 buy_acc *= 1.0 - penalty
                 sell_acc *= 1.0 - penalty
                 neutral_acc = max(0.0, 1.0 - buy_acc - sell_acc)
         elif len(directional_votes) == 1:
-            # Single strong directional voter (e.g., Technical MTF > 68% in scalping) with no opposing voters
             sole = directional_votes[0]
             if abs(sole.score) >= 0.55 and sole.confidence >= 65.0:
-                shift = min(neutral_acc * 0.45, 0.14)
+                shift = min(neutral_acc * 0.48, 0.16)
                 if sole.direction == Direction.BUY:
                     buy_acc += shift
                 else:
                     sell_acc += shift
                 neutral_acc -= shift
+
+        # Trend-Following Alignment Bonus when consensus matches strong HTF trend
+        if htf_regime == "STRONG_BULL" and buy_acc > sell_acc:
+            shift = min(neutral_acc * 0.45, 0.12)
+            buy_acc += shift
+            neutral_acc -= shift
+        elif htf_regime == "STRONG_BEAR" and sell_acc > buy_acc:
+            shift = min(neutral_acc * 0.45, 0.12)
+            sell_acc += shift
+            neutral_acc -= shift
 
         # Normalize to exact 100%
         total_p = max(buy_acc + sell_acc + neutral_acc, 1e-9)
@@ -152,7 +202,7 @@ class ConsensusEngine:
 
         risk_levels = self.risk_manager.compute_levels(context, decision)
 
-        # Evaluate Auto-Trade eligibility
+        # Evaluate Auto-Trade eligibility + HARD Anti-Counter-Trend Guard
         blocked_reasons: List[str] = []
         if decision == Direction.WAIT:
             blocked_reasons.append(
@@ -162,6 +212,12 @@ class ConsensusEngine:
             blocked_reasons.append(
                 f"Keyakinan {final_conf:.1f}% < batas auto-trade ({self.config.auto_trade_min_confidence:.0f}%)"
             )
+
+        # Hard Anti-Counter-Trend Protection: NEVER sell into a strong H1 bull rally (or buy into strong bear crash)
+        if decision == Direction.SELL and htf_regime == "STRONG_BULL":
+            blocked_reasons.append(f"Anti-Lawan Tren: {htf_desc} (dilarang SELL)")
+        elif decision == Direction.BUY and htf_regime == "STRONG_BEAR":
+            blocked_reasons.append(f"Anti-Lawan Tren: {htf_desc} (dilarang BUY)")
 
         if veto_reasons:
             blocked_reasons.extend(veto_reasons)
@@ -183,14 +239,14 @@ class ConsensusEngine:
         mode_tag = self.config.trading_mode.upper()
         if decision == Direction.WAIT:
             summary = (
-                f"[{mode_tag}] WAIT ({context.symbol} {context.primary_tf}): BUY {buy_pct:.1f}% vs SELL {sell_pct:.1f}% "
-                f"(Netral {neutral_pct:.1f}%). Menunggu konfirmasi lebih kuat."
+                f"[{mode_tag}] WAIT ({context.symbol} {context.primary_tf} | {htf_desc}): "
+                f"BUY {buy_pct:.1f}% vs SELL {sell_pct:.1f}% (Netral {neutral_pct:.1f}%)."
             )
         else:
             status_lbl = "Siap Auto-Trade MT5" if auto_trade_allowed else f"Ditahan ({blocked_str})"
             summary = (
-                f"[{mode_tag}] Sinyal {decision.value} keyakinan {final_conf:.1f}% "
-                f"(didukung {len(supporting)} robot). Status: {status_lbl}."
+                f"[{mode_tag}] Sinyal {decision.value} keyakinan {final_conf:.1f}% ({htf_desc}, "
+                f"didukung {len(supporting)} robot). Status: {status_lbl}."
             )
 
         return TradeSignal(

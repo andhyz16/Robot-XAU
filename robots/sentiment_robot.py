@@ -128,6 +128,7 @@ class SentimentRobot(BaseRobot):
             return [], False
 
         headlines: List[str] = []
+        cutoff_utc = now - timedelta(hours=18)
         for url in RSS_FEEDS:
             try:
                 resp = requests.get(url, timeout=6, headers={"User-Agent": "GoldAI-TradingBot/1.0"})
@@ -135,6 +136,15 @@ class SentimentRobot(BaseRobot):
                     continue
                 parsed = feedparser.parse(resp.content)
                 for entry in parsed.entries[:15]:
+                    # Skip stale headlines older than 18 hours so old news never sticks for days
+                    pub_parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+                    if pub_parsed:
+                        try:
+                            pub_dt = datetime(*pub_parsed[:6], tzinfo=timezone.utc)
+                            if pub_dt < cutoff_utc:
+                                continue
+                        except Exception:
+                            pass
                     title = str(entry.get("title", "")).strip()
                     if title and title not in headlines:
                         headlines.append(title)
@@ -175,20 +185,25 @@ class SentimentRobot(BaseRobot):
                 details={"headline_count": len(headlines), "matched": 0},
             )
 
-        avg_score = sum(s for _, s in scored) / len(scored)
+        # Sample-size Bayesian shrinkage: 1-3 headlines can NEVER produce an extreme -100/+100 score!
+        raw_avg = sum(s for _, s in scored) / len(scored)
+        sample_confidence = min(1.0, len(scored) / 8.0)
+        damped_score = max(-0.65, min(0.65, raw_avg * sample_confidence))
+
         bull_cnt = sum(1 for _, s in scored if s > 0)
         bear_cnt = sum(1 for _, s in scored if s < 0)
-        strength = min(0.95, 0.45 + 0.08 * len(scored))
+        strength = min(0.75, 0.30 + 0.06 * len(scored))
 
-        tone = "Bullish" if avg_score > 0.12 else ("Bearish" if avg_score < -0.12 else "Netral")
-        summary = f"Sentimen berita {tone} ({bull_cnt} positif vs {bear_cnt} negatif dari {len(headlines)} headline)"
+        tone = "Bullish" if damped_score > 0.14 else ("Bearish" if damped_score < -0.14 else "Netral")
+        summary = f"Sentimen berita {tone} ({bull_cnt} positif vs {bear_cnt} negatif dari {len(headlines)} headline baru)"
         return self.build_vote(
-            score=avg_score,
+            score=damped_score,
             strength=strength,
             available=True,
             summary=summary,
             details={
                 "headline_count": len(headlines),
+                "matched_count": len(scored),
                 "bullish_hits": bull_cnt,
                 "bearish_hits": bear_cnt,
                 "top_headlines": [{"title": h[:110], "score": round(s, 2)} for h, s in scored[:4]],
