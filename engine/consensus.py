@@ -9,10 +9,11 @@ from core.indicators import adx, ema
 from core.models import Direction, MarketContext, RobotVote, TradeSignal
 from engine.risk_manager import RiskManager
 
-# Event-driven robots that naturally abstain (WAIT) when no news/sweep/macro shock is active
+# Event-driven robots that naturally abstain (WAIT) when no news/sweep/key-level/macro shock is active
 EVENT_DRIVEN_ROBOTS = {
     "fundamental",
     "smc_liquidity",
+    "sr_price_action",
     "intermarket",
     "sentiment",
     "volatility_session",
@@ -218,6 +219,16 @@ class ConsensusEngine:
             blocked_reasons.append(f"Anti-Lawan Tren: {htf_desc} (dilarang SELL)")
         elif decision == Direction.BUY and htf_regime == "STRONG_BEAR":
             blocked_reasons.append(f"Anti-Lawan Tren: {htf_desc} (dilarang BUY)")
+
+        # S/R Key-Level Ceiling & Floor Guard: never buy directly below unbroken Resistance or sell above unbroken Support
+        sr_vote = next((v for v in active_votes if v.robot_name == "sr_price_action"), None)
+        if sr_vote is not None and isinstance(sr_vote.details, dict):
+            if decision == Direction.BUY and sr_vote.details.get("ceiling_warning"):
+                res_lvl = sr_vote.details.get("resistance", "")
+                blocked_reasons.append(f"Tepat di bawah Resistance {res_lvl} belum tembus (tunggu breakout)")
+            elif decision == Direction.SELL and sr_vote.details.get("floor_warning"):
+                sup_lvl = sr_vote.details.get("support", "")
+                blocked_reasons.append(f"Tepat di atas Support {sup_lvl} belum jebol (tunggu breakdown)")
 
         if veto_reasons:
             blocked_reasons.extend(veto_reasons)

@@ -8,6 +8,7 @@ const SVG_TIMER = `<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="1
 const SVG_GLOBE = `<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="#58a8c9" stroke="#23546b" stroke-width="1.5"/><ellipse cx="12" cy="12" rx="3.2" ry="7" fill="none" stroke="#d6f2ff" stroke-width="1.2"/><line x1="5" y1="12" x2="19" y2="12" stroke="#d6f2ff" stroke-width="1.2"/></svg>`;
 const SVG_DIAMOND = `<svg width="20" height="20" viewBox="0 0 24 24"><polygon points="12,4 20,10 12,20 4,10" fill="#a78bfa" stroke="#432874" stroke-width="1.5"/><line x1="4" y1="10" x2="20" y2="10" stroke="#ede9fe" stroke-width="1.2"/></svg>`;
 const SVG_CLIPBOARD = `<svg width="20" height="20" viewBox="0 0 24 24"><rect x="6" y="5" width="12" height="15" rx="2" fill="#e8f5e9" stroke="#265947" stroke-width="1.5"/><rect x="9" y="3" width="6" height="3.5" rx="1" fill="#4db690" stroke="#265947" stroke-width="1.2"/><polyline points="9,12 11,14 15,10" fill="none" stroke="#1e825a" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+const SVG_TARGET = `<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="#fde6d8" stroke="#9e3b24" stroke-width="1.6"/><circle cx="12" cy="12" r="3.5" fill="none" stroke="#c2492d" stroke-width="1.5"/><circle cx="12" cy="12" r="1.4" fill="#9e3b24"/></svg>`;
 
 const AGENT_PERSONAS = {
   technical: {
@@ -16,6 +17,14 @@ const AGENT_PERSONAS = {
     color: "#3aa0d8",
     hat: "MTF",
     propLeft: SVG_MUG,
+    propRight: SVG_PLANT,
+  },
+  sr_price_action: {
+    role: "S/R Price Action Sniper",
+    deskLabel: "Support / Resistance",
+    color: "#d96b43",
+    hat: "S/R",
+    propLeft: SVG_TARGET,
     propRight: SVG_PLANT,
   },
   neural_network: {

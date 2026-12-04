@@ -31,6 +31,7 @@ from robots.neural_network_robot import NeuralNetworkRobot
 from robots.performance_auditor_robot import PerformanceAuditorRobot
 from robots.sentiment_robot import SentimentRobot
 from robots.smc_robot import SMCLiquidityRobot
+from robots.sr_price_action_robot import SRPriceActionRobot
 from robots.technical_robot import TechnicalRobot
 from robots.volatility_session_robot import VolatilitySessionRobot
 
@@ -54,6 +55,7 @@ class GoldTradingOrchestrator:
         self.data_provider = MarketDataProvider(config)
         self.robots: List[BaseRobot] = [
             TechnicalRobot(config),
+            SRPriceActionRobot(config),
             NeuralNetworkRobot(config),
             SMCLiquidityRobot(config),
             FundamentalRobot(config),

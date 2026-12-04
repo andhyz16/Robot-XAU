@@ -115,16 +115,17 @@ class TradingConfig:
             self.tp3_rr = 3.2
         return self.trading_mode
 
-    # Robot Base Weights (7 voting robots sum = 1.00; performance_auditor = 0.00 advisory coach)
+    # Robot Base Weights (8 voting robots sum = 1.00; performance_auditor = 0.00 advisory coach)
     robot_weights: Dict[str, float] = field(
         default_factory=lambda: {
-            "technical": 0.30,
-            "neural_network": 0.22,
-            "smc_liquidity": 0.16,
-            "intermarket": 0.12,
-            "fundamental": 0.09,
-            "volatility_session": 0.07,
-            "sentiment": 0.04,
+            "technical": 0.25,
+            "sr_price_action": 0.20,
+            "neural_network": 0.18,
+            "smc_liquidity": 0.13,
+            "intermarket": 0.09,
+            "fundamental": 0.07,
+            "volatility_session": 0.05,
+            "sentiment": 0.03,
             "performance_auditor": 0.00,
         }
     )

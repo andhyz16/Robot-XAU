@@ -144,7 +144,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
 
     orch = GoldTradingOrchestrator(cfg)
     signal = orch.run_single_scan(offline_demo=True, notify=False)
-    assert len(signal.votes) == 8
+    assert len(signal.votes) == 9
     assert abs((signal.buy_confidence + signal.sell_confidence + signal.neutral_confidence) - 100.0) <= 0.2
 
     # Check MT5 Common File sync
@@ -187,7 +187,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
     dash = routes["/api/v1/dashboard"]()
     assert dash["signal"]["signal_id"] == signal.signal_id
     assert len(dash["candles"]) > 10
-    assert len(dash["robot_configs"]) == 8
+    assert len(dash["robot_configs"]) == 9
 
     # Dynamic robot toggle (user can enable/disable robots as needed)
     from integrations.bridge_server import ExecutionReport, RobotConfigItem, RobotConfigUpdate
@@ -201,7 +201,7 @@ def test_full_orchestrator_telegram_and_bridge_api(tmp_path: Path) -> None:
             ]
         )
     )
-    assert len(updated["signal"]["votes"]) == 7
+    assert len(updated["signal"]["votes"]) == 8
 
     # Report MT5 execution feedback
     exec_res = routes["/api/v1/execution"](
@@ -442,6 +442,89 @@ def test_anti_counter_trend_gate_and_sentiment_non_blocking(tmp_path: Path) -> N
     assert sig_buy.decision == Direction.BUY
     assert sig_buy.final_confidence >= 60.0
     assert sig_buy.auto_trade_allowed is True
+
+
+def test_sr_price_action_rejection_and_breakout_all_4_setups(tmp_path: Path) -> None:
+    from robots.sr_price_action_robot import SRPriceActionRobot
+
+    cfg = _make_test_config(tmp_path)
+    provider = MarketDataProvider(cfg)
+    sr_bot = SRPriceActionRobot(cfg)
+
+    def _base_range_ctx():
+        ctx = provider.get_market_context(bars=120, offline_demo=True)
+        df = ctx.candles[cfg.primary_tf].copy()
+        # Establish clean flat range: Support = 3600.0, Resistance = 3650.0
+        df["open"] = 3625.0
+        df["close"] = 3625.0
+        df["high"] = 3630.0
+        df["low"] = 3620.0
+        # Plant clear swing high at 3650 and swing low at 3600 in prior window
+        df.iloc[-25, df.columns.get_loc("high")] = 3650.0
+        df.iloc[-25, df.columns.get_loc("close")] = 3646.0
+        df.iloc[-18, df.columns.get_loc("low")] = 3600.0
+        df.iloc[-18, df.columns.get_loc("close")] = 3604.0
+        ctx.candles[cfg.primary_tf] = df
+        return ctx
+
+    # 1. Resistance Rejection -> SELL
+    ctx1 = _base_range_ctx()
+    df1 = ctx1.candles[cfg.primary_tf]
+    df1.iloc[-3, df1.columns.get_loc("open")] = 3642.0
+    df1.iloc[-3, df1.columns.get_loc("high")] = 3650.5
+    df1.iloc[-3, df1.columns.get_loc("low")] = 3641.0
+    df1.iloc[-3, df1.columns.get_loc("close")] = 3648.5
+    df1.iloc[-2, df1.columns.get_loc("open")] = 3648.5
+    df1.iloc[-2, df1.columns.get_loc("high")] = 3651.5
+    df1.iloc[-2, df1.columns.get_loc("low")] = 3639.0
+    df1.iloc[-2, df1.columns.get_loc("close")] = 3640.0
+    df1.iloc[-1, df1.columns.get_loc("close")] = 3639.5
+    v1 = sr_bot.analyze(ctx1)
+    assert v1.direction == Direction.SELL
+    assert v1.details["setup"] == "RESISTANCE_REJECTION_SELL"
+
+    # 2. Resistance Breakout -> BUY
+    ctx2 = _base_range_ctx()
+    df2 = ctx2.candles[cfg.primary_tf]
+    df2.iloc[-3, df2.columns.get_loc("close")] = 3648.0
+    df2.iloc[-2, df2.columns.get_loc("open")] = 3648.0
+    df2.iloc[-2, df2.columns.get_loc("low")] = 3647.5
+    df2.iloc[-2, df2.columns.get_loc("high")] = 3660.0
+    df2.iloc[-2, df2.columns.get_loc("close")] = 3658.5
+    df2.iloc[-1, df2.columns.get_loc("close")] = 3659.0
+    v2 = sr_bot.analyze(ctx2)
+    assert v2.direction == Direction.BUY
+    assert v2.details["setup"] == "RESISTANCE_BREAKOUT_BUY"
+
+    # 3. Support Rejection -> BUY
+    ctx3 = _base_range_ctx()
+    df3 = ctx3.candles[cfg.primary_tf]
+    df3.iloc[-3, df3.columns.get_loc("open")] = 3608.0
+    df3.iloc[-3, df3.columns.get_loc("low")] = 3599.5
+    df3.iloc[-3, df3.columns.get_loc("high")] = 3609.0
+    df3.iloc[-3, df3.columns.get_loc("close")] = 3601.5
+    df3.iloc[-2, df3.columns.get_loc("open")] = 3601.5
+    df3.iloc[-2, df3.columns.get_loc("low")] = 3598.5
+    df3.iloc[-2, df3.columns.get_loc("high")] = 3611.0
+    df3.iloc[-2, df3.columns.get_loc("close")] = 3610.0
+    df3.iloc[-1, df3.columns.get_loc("close")] = 3610.5
+    v3 = sr_bot.analyze(ctx3)
+    assert v3.direction == Direction.BUY
+    assert v3.details["setup"] == "SUPPORT_REJECTION_BUY"
+
+    # 4. Support Breakdown -> SELL
+    ctx4 = _base_range_ctx()
+    df4 = ctx4.candles[cfg.primary_tf]
+    df4.iloc[-3, df4.columns.get_loc("close")] = 3602.0
+    df4.iloc[-2, df4.columns.get_loc("open")] = 3602.0
+    df4.iloc[-2, df4.columns.get_loc("high")] = 3602.5
+    df4.iloc[-2, df4.columns.get_loc("low")] = 3590.0
+    df4.iloc[-2, df4.columns.get_loc("close")] = 3591.5
+    df4.iloc[-1, df4.columns.get_loc("close")] = 3591.0
+    v4 = sr_bot.analyze(ctx4)
+    assert v4.direction == Direction.SELL
+    assert v4.details["setup"] == "SUPPORT_BREAKDOWN_SELL"
+
 
 
 

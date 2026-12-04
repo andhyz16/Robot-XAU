@@ -36,6 +36,13 @@ enum ENUM_SLTP_MODE
    SLTP_PYTHON_DYNAMIC = 1  // Dinamis dari Python (Berbasis ATR + Swing)
 };
 
+enum ENUM_LOT_MODE
+{
+   LOT_DYNAMIC_RISK_PCT     = 0, // Dinamis: Sesuai Saldo & % Risiko SL (Otomatis Compound)
+   LOT_DYNAMIC_BALANCE_STEP = 1, // Dinamis: Kelipatan Saldo (misal 0.01 per 1000 Saldo)
+   LOT_FIXED                = 2  // Lot Tetap Manual
+};
+
 //--- Input Parameters
 input group "=== 1. Mode & Koneksi Bridge ==="
 input ENUM_EXECUTION_MODE InpExecutionMode    = MODE_AUTO_TRADE;
@@ -65,12 +72,14 @@ input double              InpTakeProfitPips   = 200.0;   // TakeProfit, pip (200
 input double              InpStopLossPips     = 120.0;   // StopLoss, pip (120 pip = $12.00 | Hemat Risiko!)
 input ENUM_TP_TARGET      InpTpTarget         = TP_TARGET_2; // Target TP jika mode Python Dinamis
 
-input group "=== 4. Manajemen Risiko, Lot & Circuit Breaker ==="
-input bool                InpUseRiskSizing    = false;   // Hitung lot otomatis berbasis % risiko SL
-input double              InpRiskPercent      = 1.0;     // Risiko per trade (% dari Balance)
-input double              InpFixedLot         = 0.01;    // Lot tetap jika Risk Sizing = false (Aman Cent: 0.01)
-input double              InpMaxLot           = 0.03;    // Batas maksimal lot pengaman (Cent 1000 USC: 0.02-0.03)
-input double              InpMaxDailyLossPct  = 3.0;     // Stop Auto-Trade jika rugi harian >= % ini (3% = 30 USC)
+input group "=== 4. Manajemen Risiko, Lot Dinamis & Circuit Breaker ==="
+input ENUM_LOT_MODE       InpLotMode          = LOT_DYNAMIC_RISK_PCT;
+input double              InpRiskPercent      = 1.5;     // Risiko per trade (% dari Balance) [Mode Risk %]
+input double              InpBalancePerStep   = 1000.0;  // Kelipatan saldo per step lot [Mode Balance Step]
+input double              InpLotPerStep       = 0.01;    // Lot per step saldo [Mode Balance Step]
+input double              InpFixedLot         = 0.01;    // Lot tetap [Mode Lot Tetap]
+input double              InpMaxLot           = 0.50;    // Batas maksimal lot pengaman (compound sampai 0.50)
+input double              InpMaxDailyLossPct  = 3.0;     // Stop Auto-Trade jika rugi harian >= % ini
 input int                 InpMaxConsecLosses  = 2;       // Circuit Breaker: istirahat setelah X kali loss beruntun
 input int                 InpLossCooldownMin  = 120;     // Lama istirahat Circuit Breaker (menit)
 
@@ -141,6 +150,8 @@ struct SignalData
    double vol_score;
    string smc_dir;
    double smc_score;
+   string sr_dir;
+   double sr_score;
    string audit_dir;
    string summary;
 };
@@ -274,6 +285,8 @@ bool ParseSignalJson(const string &json, SignalData &out)
    out.vol_score          = JsonGetDouble(json, "vol_score", 0.0);
    out.smc_dir            = JsonGetString(json, "smc_dir", "NA");
    out.smc_score          = JsonGetDouble(json, "smc_score", 0.0);
+   out.sr_dir             = JsonGetString(json, "sr_dir", "NA");
+   out.sr_score           = JsonGetDouble(json, "sr_score", 0.0);
    out.audit_dir          = JsonGetString(json, "audit_dir", "NA");
    out.summary            = JsonGetString(json, "summary", "");
    out.valid              = true;
@@ -474,10 +487,11 @@ double CalculateLotSize(const double slDistancePrice)
    double lotStep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
    if(lotStep <= 0.0) lotStep = 0.01;
 
-   double rawLot = InpFixedLot;
-   if(InpUseRiskSizing && slDistancePrice > 0.0)
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double rawLot  = InpFixedLot;
+
+   if(InpLotMode == LOT_DYNAMIC_RISK_PCT && slDistancePrice > 0.0)
    {
-      double balance   = AccountInfoDouble(ACCOUNT_BALANCE);
       double riskMoney = balance * (InpRiskPercent / 100.0);
       double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
       double tickSize  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
@@ -486,6 +500,14 @@ double CalculateLotSize(const double slDistancePrice)
          double lossPerLot = (slDistancePrice / tickSize) * tickValue;
          if(lossPerLot > 0.0)
             rawLot = riskMoney / lossPerLot;
+      }
+   }
+   else if(InpLotMode == LOT_DYNAMIC_BALANCE_STEP)
+   {
+      if(InpBalancePerStep > 0.0 && InpLotPerStep > 0.0)
+      {
+         double units = MathFloor(balance / InpBalancePerStep);
+         rawLot = MathMax(1.0, units) * InpLotPerStep;
       }
    }
 
@@ -900,8 +922,8 @@ void DrawDashboard()
    ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 12);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 24);
-   ObjectSetInteger(0, bg, OBJPROP_XSIZE, 430);
-   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 322);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, 436);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 344);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'18,22,30');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_COLOR, C'212,175,55');
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
@@ -943,24 +965,29 @@ void DrawDashboard()
                g_sig.tp1, g_sig.tp2, g_sig.tp3, g_sig.rr_tp2), x, y, C'130,230,175', 9);
    y += 22;
 
-   SetHudLabel("GOLDAI_R_HDR", "--- SKOR 8 ROBOT ANALISA ---", x, y, C'212,175,55', 8, true);
+   SetHudLabel("GOLDAI_R_HDR", "--- SKOR 9 ROBOT ANALISA ---", x, y, C'212,175,55', 8, true);
    y += step;
-   SetHudLabel("GOLDAI_R1", StringFormat("Teknikal (MTF): %-4s (%+5.1f) | AI Ensemble : %-4s (%+5.1f)",
-               g_sig.tech_dir, g_sig.tech_score, g_sig.nn_dir, g_sig.nn_score), x, y, clrWhite, 8);
+   SetHudLabel("GOLDAI_R1", StringFormat("Teknikal (MTF): %-4s (%+5.1f) | S/R Sniper  : %-4s (%+5.1f)",
+               g_sig.tech_dir, g_sig.tech_score, g_sig.sr_dir, g_sig.sr_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("GOLDAI_R2", StringFormat("SMC Liquidity : %-4s (%+5.1f) | Fundamental : %-4s (%+5.1f)",
-               g_sig.smc_dir, g_sig.smc_score, g_sig.fund_dir, g_sig.fund_score), x, y, clrWhite, 8);
+   SetHudLabel("GOLDAI_R2", StringFormat("AI Ensemble   : %-4s (%+5.1f) | SMC Liquid  : %-4s (%+5.1f)",
+               g_sig.nn_dir, g_sig.nn_score, g_sig.smc_dir, g_sig.smc_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("GOLDAI_R3", StringFormat("Intermarket   : %-4s (%+5.1f) | Sentimen    : %-4s (%+5.1f)",
-               g_sig.macro_dir, g_sig.macro_score, g_sig.sent_dir, g_sig.sent_score), x, y, clrWhite, 8);
+   SetHudLabel("GOLDAI_R3", StringFormat("Fundamental   : %-4s (%+5.1f) | Intermarket : %-4s (%+5.1f)",
+               g_sig.fund_dir, g_sig.fund_score, g_sig.macro_dir, g_sig.macro_score), x, y, clrWhite, 8);
    y += step;
-   SetHudLabel("GOLDAI_R4", StringFormat("Vol & Sesi    : %-4s (%+5.1f) | Auditor     : %-4s (COACH)",
-               g_sig.vol_dir, g_sig.vol_score, g_sig.audit_dir), x, y, clrWhite, 8);
+   SetHudLabel("GOLDAI_R4", StringFormat("Sentimen      : %-4s (%+5.1f) | Vol & Sesi  : %-4s (%+5.1f)",
+               g_sig.sent_dir, g_sig.sent_score, g_sig.vol_dir, g_sig.vol_score), x, y, clrWhite, 8);
+   y += step;
+   double estSlDist = (InpSlTpMode == SLTP_FIXED_PIPS) ? (InpStopLossPips * GetPipSize()) : MathAbs(g_sig.entry - g_sig.sl);
+   double nextLot = CalculateLotSize(estSlDist);
+   SetHudLabel("GOLDAI_R5", StringFormat("Auditor Coach : %-4s (AUDIT) | Lot Dinamis : %.2f lot",
+               g_sig.audit_dir, nextLot), x, y, C'140,225,255', 8);
    y += 22;
 
    double todayPnL = GetTodayProfitLoss();
    color pnlClr = (todayPnL >= 0.0) ? clrLime : clrTomato;
-   SetHudLabel("GOLDAI_PNL", StringFormat("P&L Hari Ini: %+.2f USD | ID: %s", todayPnL, g_sig.signal_id), x, y, pnlClr, 8);
+   SetHudLabel("GOLDAI_PNL", StringFormat("P&L Hari Ini: %+.2f | ID: %s", todayPnL, g_sig.signal_id), x, y, pnlClr, 8);
    y += step;
 
    SetHudLabel("GOLDAI_STAT", "Status: " + StringSubstr(g_lastStatusMsg, 0, 56), x, y, C'190,200,215', 8);
