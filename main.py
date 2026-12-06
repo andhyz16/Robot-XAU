@@ -75,6 +75,8 @@ class GoldTradingOrchestrator:
         self.last_candles: List[Dict[str, Any]] = []
         self._train_state: Dict[str, Any] = {"running": False, "error": None, "last_result": None}
         self._last_retrain_attempt_utc: Optional[datetime] = None
+        self._had_open_position: bool = False
+        self._last_reported_close_ticket: int = 0
 
     def run_single_scan(
         self,
@@ -122,7 +124,33 @@ class GoldTradingOrchestrator:
             self.store.save_signal(signal)
 
             if notify:
-                self.telegram.send_signal(signal, force=force_telegram)
+                has_open = False
+                just_closed = False
+                if not offline_demo:
+                    mt5_info = self.get_mt5_summary()
+                    if mt5_info.get("connected"):
+                        open_cnt = int(mt5_info.get("open_count", 0))
+                        has_open = open_cnt > 0
+                        if has_open:
+                            self._had_open_position = True
+                        elif self._had_open_position:
+                            # Previously had an open trade and now it closed (TP or SL hit!)
+                            self._had_open_position = False
+                            just_closed = True
+                            closed_deal = self.data_provider.get_last_closed_deal()
+                            if closed_deal and int(closed_deal.get("ticket", 0)) != self._last_reported_close_ticket:
+                                self._last_reported_close_ticket = int(closed_deal.get("ticket", 0))
+                                self.telegram.send_trade_closed_notice(closed_deal)
+                            self.telegram.reset_cooldown()
+
+                self.telegram.send_signal(
+                    signal,
+                    force=force_telegram,
+                    has_open_position=has_open,
+                )
+                if just_closed and signal.decision == Direction.WAIT:
+                    # Also deliver fresh post-close analysis summary right after TP/SL hit
+                    logger.info("Trade closed; fresh market scan completed (%s %.1f%%).", signal.decision.value, signal.final_confidence)
 
             return signal
 

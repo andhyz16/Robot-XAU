@@ -482,6 +482,49 @@ class MarketDataProvider:
             "last_7d": _summarize(week_start),
         }
 
+    def get_last_closed_deal(self) -> Optional[Dict[str, object]]:
+        """Fetch the most recent closed BUY/SELL deal from MT5 (for TP/SL close notifications)."""
+        if not self._try_connect_mt5():
+            return None
+        mt5 = self._mt5_module
+        now_utc = datetime.now(timezone.utc)
+        deals = mt5.history_deals_get(now_utc - timedelta(hours=24), now_utc + timedelta(hours=24)) or []
+        closed = [
+            d for d in deals
+            if int(getattr(d, "type", -1)) in (0, 1) and int(getattr(d, "entry", -1)) in (1, 2, 3)
+        ]
+        if not closed:
+            return None
+        last = closed[-1]
+        pnl = (
+            float(getattr(last, "profit", 0.0))
+            + float(getattr(last, "swap", 0.0))
+            + float(getattr(last, "commission", 0.0))
+        )
+        reason_code = int(getattr(last, "reason", -1))
+        # MT5 DEAL_REASON_SL=4, DEAL_REASON_TP=5
+        if reason_code == 5:
+            close_reason = "TAKE PROFIT (TP)"
+        elif reason_code == 4:
+            close_reason = "STOP LOSS / TRAILING (SL)"
+        else:
+            close_reason = "CLOSED"
+
+        acct = mt5.account_info()
+        currency = str(getattr(acct, "currency", "USD")) if acct is not None else "USD"
+        balance = round(float(acct.balance), 2) if acct is not None else 0.0
+        return {
+            "ticket": int(getattr(last, "ticket", 0)),
+            "position_id": int(getattr(last, "position_id", 0)),
+            "symbol": str(getattr(last, "symbol", "")),
+            "volume": float(getattr(last, "volume", 0.0)),
+            "close_price": round(float(getattr(last, "price", 0.0)), 2),
+            "pnl": round(pnl, 2),
+            "close_reason": close_reason,
+            "balance": balance,
+            "currency": currency,
+        }
+
     def shutdown(self) -> None:
         if self._mt5_connected and self._mt5_module is not None:
             try:

@@ -144,6 +144,8 @@ class TradingConfig:
     telegram_chat_id: str = field(default_factory=lambda: os.getenv("TELEGRAM_CHAT_ID", "").strip())
     telegram_cooldown_minutes: int = field(default_factory=lambda: _env_int("TELEGRAM_COOLDOWN_MINUTES", 15))
     telegram_send_wait_signals: bool = field(default_factory=lambda: _env_bool("TELEGRAM_SEND_WAIT_SIGNALS", False))
+    telegram_min_confidence: float = field(default_factory=lambda: _env_float("TELEGRAM_MIN_CONFIDENCE", 55.0))
+    telegram_silent_while_in_trade: bool = field(default_factory=lambda: _env_bool("TELEGRAM_SILENT_WHILE_IN_TRADE", True))
 
     # Bridge Server Configuration
     bridge_host: str = field(default_factory=lambda: os.getenv("BRIDGE_HOST", "127.0.0.1"))

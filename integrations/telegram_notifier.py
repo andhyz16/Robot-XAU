@@ -95,10 +95,22 @@ class TelegramNotifier:
         )
         return "\n".join(lines)
 
-    def should_send(self, signal: TradeSignal, force: bool = False) -> bool:
+    def reset_cooldown(self) -> None:
+        """Reset cooldown immediately after an open trade closes so the next fresh signal delivers."""
+        self._last_sent_time = None
+        self._last_sent_decision = None
+        self._last_sent_conf = 0.0
+
+    def should_send(self, signal: TradeSignal, force: bool = False, has_open_position: bool = False) -> bool:
         if force:
             return True
-        if signal.decision == Direction.WAIT and not self.config.telegram_send_wait_signals:
+        # Stay silent while an MT5 trade is actively open; wait for TP/SL first
+        if has_open_position and self.config.telegram_silent_while_in_trade:
+            return False
+        # Only send actionable BUY/SELL signals meeting minimum Telegram confidence (>= 55%)
+        if signal.decision == Direction.WAIT:
+            return False
+        if signal.final_confidence < self.config.telegram_min_confidence:
             return False
 
         now = datetime.now(timezone.utc)
@@ -115,15 +127,62 @@ class TelegramNotifier:
             return True
         return False
 
-    def send_signal(self, signal: TradeSignal, force: bool = False) -> bool:
+    def send_trade_closed_notice(self, deal: dict) -> bool:
+        """Send a concise Telegram notification when an open position hits TP or SL."""
+        if not self.config.telegram_enabled or not self.config.telegram_bot_token or not self.config.telegram_chat_id:
+            return False
+
+        pnl = float(deal.get("pnl", 0.0))
+        icon = "🎉" if pnl >= 0 else "🛑"
+        pnl_dot = "🟢" if pnl >= 0 else "🔴"
+        cur = html.escape(str(deal.get("currency", "USD")))
+        reason = html.escape(str(deal.get("close_reason", "CLOSED")))
+        sym = html.escape(str(deal.get("symbol", self.config.symbol)))
+
+        text = (
+            f"{icon} <b>POSISI SELESAI — {reason}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Simbol / Lot : <b>{sym}</b> ({deal.get('volume', 0.01)} lot)\n"
+            f"• Harga Close : <code>{deal.get('close_price', 0.0)}</code>\n"
+            f"• Hasil Trade : {pnl_dot} <b>{pnl:+,.2f} {cur}</b>\n"
+            f"• Saldo Terbaru : <b>{deal.get('balance', 0.0):,.2f} {cur}</b>\n\n"
+            "<i>Robot sekarang kembali memantau pasar untuk peluang entry berikutnya (BUY/SELL ≥ 55%)...</i>"
+        )
+        url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage"
+        payload = {
+            "chat_id": self.config.telegram_chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "reply_markup": {
+                "inline_keyboard": [
+                    [
+                        {"text": "🔍 Scan Sekarang", "callback_data": "cmd:scan"},
+                        {"text": "📈 Rekap Profit", "callback_data": "cmd:rekap"},
+                        {"text": "📋 Menu", "callback_data": "cmd:menu"},
+                    ]
+                ]
+            },
+        }
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+            return resp.status_code == 200
+        except Exception as exc:
+            logger.error("Failed sending trade-closed Telegram notice: %s", exc)
+            return False
+
+    def send_signal(self, signal: TradeSignal, force: bool = False, has_open_position: bool = False) -> bool:
         if not self.config.telegram_enabled:
             logger.debug("Telegram disabled in configuration; skipping delivery.")
             return False
         if not self.config.telegram_bot_token or not self.config.telegram_chat_id:
             logger.warning("Telegram enabled but TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID is empty.")
             return False
-        if not self.should_send(signal, force=force):
-            logger.info("Telegram cooldown active; skipping duplicate alert.")
+        if not self.should_send(signal, force=force, has_open_position=has_open_position):
+            if has_open_position and self.config.telegram_silent_while_in_trade:
+                logger.debug("Telegram silent while MT5 trade is open; robots continue monitoring.")
+            else:
+                logger.info("Telegram alert filtered (cooldown / WAIT / below %.0f%%).", self.config.telegram_min_confidence)
             return False
 
         text = self.format_message(signal)

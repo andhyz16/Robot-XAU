@@ -526,6 +526,122 @@ def test_sr_price_action_rejection_and_breakout_all_4_setups(tmp_path: Path) -> 
     assert v4.details["setup"] == "SUPPORT_BREAKDOWN_SELL"
 
 
+def test_telegram_quiet_while_in_trade_and_tp_sl_close_notice(tmp_path: Path) -> None:
+    from core.models import TradeSignal
+    from integrations.telegram_notifier import TelegramNotifier
+
+    cfg = _make_test_config(tmp_path)
+    cfg.telegram_enabled = True
+    cfg.telegram_bot_token = "DUMMY_TOKEN"
+    cfg.telegram_chat_id = "999888777"
+    cfg.telegram_min_confidence = 55.0
+    cfg.telegram_silent_while_in_trade = True
+
+    notifier = TelegramNotifier(cfg)
+
+    def _sig(direction: Direction, conf: float, sid: str = "SIG-1") -> TradeSignal:
+        return TradeSignal(
+            signal_id=sid,
+            timestamp_utc="2026-12-07T00:00:00+00:00",
+            epoch_utc=1796601600,
+            symbol="XAUUSD",
+            timeframe="M5",
+            decision=direction,
+            buy_confidence=conf if direction == Direction.BUY else 10.0,
+            sell_confidence=conf if direction == Direction.SELL else 10.0,
+            neutral_confidence=100.0 - conf,
+            final_confidence=conf,
+            composite_score=0.6 if direction == Direction.BUY else -0.6,
+            auto_trade_allowed=direction != Direction.WAIT and conf >= 55.0,
+            blocked_reason="",
+            data_source="unit_test",
+            current_price=3650.0,
+            spread_points=25.0,
+            risk_levels=None,
+            votes=[],
+            summary_text="unit test signal",
+        )
+
+    # 1. WAIT is always blocked for automatic Telegram delivery
+    assert notifier.should_send(_sig(Direction.WAIT, 80.0), has_open_position=False) is False
+
+    # 2. BUY/SELL below 55% is blocked
+    assert notifier.should_send(_sig(Direction.BUY, 54.9), has_open_position=False) is False
+    assert notifier.should_send(_sig(Direction.SELL, 52.0), has_open_position=False) is False
+
+    # 3. BUY/SELL >= 55% is allowed when flat (no open position)
+    assert notifier.should_send(_sig(Direction.BUY, 55.0), has_open_position=False) is True
+    assert notifier.should_send(_sig(Direction.SELL, 72.5), has_open_position=False) is True
+
+    # 4. While a trade is open, even high-confidence BUY/SELL is silenced
+    assert notifier.should_send(_sig(Direction.BUY, 82.0), has_open_position=True) is False
+    assert notifier.should_send(_sig(Direction.SELL, 79.0), has_open_position=True) is False
+
+    # 5. Orchestrator transition: Open -> Closed triggers TP/SL notice + resets cooldown + sends fresh signal
+    orch = GoldTradingOrchestrator(cfg)
+    provider = MarketDataProvider(cfg)
+    mock_ctx = provider.get_market_context(bars=120, offline_demo=True)
+    orch.data_provider.get_market_context = lambda **kwargs: mock_ctx  # type: ignore
+
+    actionable_sig = _sig(Direction.BUY, 68.0, sid="SIG-BUY-68")
+    orch.consensus.aggregate = lambda ctx, votes: actionable_sig  # type: ignore
+
+    mt5_state = {"connected": True, "open_count": 1}
+    orch.get_mt5_summary = lambda: dict(mt5_state)  # type: ignore
+    orch.data_provider.get_last_closed_deal = lambda: {  # type: ignore
+        "ticket": 555001,
+        "symbol": "XAUUSD.vxc",
+        "volume": 0.01,
+        "close_price": 3670.0,
+        "pnl": 20.0,
+        "close_reason": "TAKE PROFIT (TP)",
+        "balance": 1020.0,
+        "currency": "USC",
+    }
+
+    closed_notices: list = []
+    sent_signals: list = []
+    reset_calls: list = []
+
+    def _fake_close_notice(deal: dict) -> bool:
+        closed_notices.append(deal)
+        return True
+
+    def _fake_reset_cooldown() -> None:
+        reset_calls.append(True)
+        TelegramNotifier.reset_cooldown(orch.telegram)
+
+    def _fake_send_signal(sig: TradeSignal, force: bool = False, has_open_position: bool = False) -> bool:
+        if not orch.telegram.should_send(sig, force=force, has_open_position=has_open_position):
+            return False
+        sent_signals.append((sig.signal_id, has_open_position))
+        return True
+
+    orch.telegram.send_trade_closed_notice = _fake_close_notice  # type: ignore
+    orch.telegram.reset_cooldown = _fake_reset_cooldown  # type: ignore
+    orch.telegram.send_signal = _fake_send_signal  # type: ignore
+
+    # Scan A: Trade is OPEN -> Telegram MUST stay silent, robots still scan and record state
+    orch.run_single_scan(offline_demo=False, notify=True)
+    assert orch._had_open_position is True
+    assert len(closed_notices) == 0
+    assert len(sent_signals) == 0
+
+    # Scan B: Trade hits TP (open_count drops 1 -> 0) -> sends TP notice, resets cooldown, sends fresh BUY >= 55%
+    mt5_state["open_count"] = 0
+    orch.run_single_scan(offline_demo=False, notify=True)
+    assert orch._had_open_position is False
+    assert len(closed_notices) == 1
+    assert closed_notices[0]["close_reason"] == "TAKE PROFIT (TP)"
+    assert len(reset_calls) == 1
+    assert sent_signals == [("SIG-BUY-68", False)]
+
+    # Scan C: Still flat on next scan -> does NOT duplicate close notice
+    orch.run_single_scan(offline_demo=False, notify=True)
+    assert len(closed_notices) == 1
+
+
+
 
 
 
