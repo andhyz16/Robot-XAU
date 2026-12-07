@@ -82,6 +82,8 @@ input double              InpMaxLot           = 0.50;    // Batas maksimal lot p
 input double              InpMaxDailyLossPct  = 3.0;     // Stop Auto-Trade jika rugi harian >= % ini
 input int                 InpMaxConsecLosses  = 2;       // Circuit Breaker: istirahat setelah X kali loss beruntun
 input int                 InpLossCooldownMin  = 120;     // Lama istirahat Circuit Breaker (menit)
+input int                 InpCooldownAfterLossMin = 20;  // Jeda wajib setelah 1x SL (menit) - anti tangkap pisau jatuh
+input int                 InpCooldownAfterWinMin  = 10;  // Jeda wajib setelah TP/Trailing (menit) - anti kejar pucuk
 
 input group "=== 5. Breakeven, Trailing & TP Runner (Pips & Points) ==="
 input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit tercapai
@@ -480,6 +482,45 @@ bool IsConsecutiveLossCooldown(int &remainMinutes)
    return false;
 }
 
+bool IsPostCloseCooldown(int &remainMinutes, bool &wasLoss, datetime &lastCloseTime)
+{
+   remainMinutes = 0;
+   wasLoss = false;
+   lastCloseTime = 0;
+
+   datetime lookback = TimeCurrent() - (datetime)(86400 * 3);
+   if(!HistorySelect(lookback, TimeCurrent())) return false;
+
+   int total = HistoryDealsTotal();
+   for(int i = total - 1; i >= 0; i--)
+   {
+      ulong dealTicket = HistoryDealGetTicket(i);
+      if(dealTicket == 0) continue;
+      if((ulong)HistoryDealGetInteger(dealTicket, DEAL_MAGIC) != InpMagicNumber) continue;
+      long entry = HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+      if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT) continue;
+
+      lastCloseTime = (datetime)HistoryDealGetInteger(dealTicket, DEAL_TIME);
+      double pnl = HistoryDealGetDouble(dealTicket, DEAL_PROFIT)
+                 + HistoryDealGetDouble(dealTicket, DEAL_SWAP)
+                 + HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+      wasLoss = (pnl < 0.0);
+
+      int coolMin = wasLoss ? InpCooldownAfterLossMin : InpCooldownAfterWinMin;
+      if(coolMin <= 0) return false;
+
+      long elapsedSec = (long)(TimeCurrent() - lastCloseTime);
+      long coolSec    = (long)coolMin * 60;
+      if(elapsedSec >= 0 && elapsedSec < coolSec)
+      {
+         remainMinutes = (int)MathCeil((coolSec - elapsedSec) / 60.0);
+         return true;
+      }
+      return false;
+   }
+   return false;
+}
+
 double CalculateLotSize(const double slDistancePrice)
 {
    double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
@@ -803,6 +844,29 @@ void ProcessSignalExecution()
       g_lastStatusMsg = StringFormat("CIRCUIT BREAKER: %d loss beruntun - jeda %d menit",
                                      InpMaxConsecLosses, coolRemainMin);
       return;
+   }
+
+   // Post-Close Cooldown & Stale Pre-Close Signal Guard (prevents 1-second revenge re-entry!)
+   int postCoolMin = 0;
+   bool postWasLoss = false;
+   datetime lastCloseServerTime = 0;
+   if(IsPostCloseCooldown(postCoolMin, postWasLoss, lastCloseServerTime))
+   {
+      if(postWasLoss)
+         g_lastStatusMsg = StringFormat("Jeda pasca-SL (anti pisau jatuh): %d menit lagi", postCoolMin);
+      else
+         g_lastStatusMsg = StringFormat("Jeda pasca-TP/Trail (tunggu pullback): %d menit lagi", postCoolMin);
+      return;
+   }
+   if(lastCloseServerTime > 0 && g_sig.epoch_utc > 0)
+   {
+      long brokerOffsetSec = (long)TimeCurrent() - (long)TimeGMT();
+      long lastCloseUtc    = (long)lastCloseServerTime - brokerOffsetSec;
+      if(g_sig.epoch_utc <= lastCloseUtc)
+      {
+         g_lastStatusMsg = "Menunggu analisa baru pasca-penutupan posisi...";
+         return;
+      }
    }
 
    if(InpCloseOnOpposite)

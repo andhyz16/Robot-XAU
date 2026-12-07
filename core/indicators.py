@@ -24,6 +24,8 @@ def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     avg_loss = loss.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0.0, np.nan)
     out = 100.0 - (100.0 / (1.0 + rs))
+    out = out.mask((avg_loss == 0.0) & (avg_gain > 0.0), 100.0)
+    out = out.mask((avg_gain == 0.0) & (avg_loss > 0.0), 0.0)
     return out.fillna(50.0)
 
 

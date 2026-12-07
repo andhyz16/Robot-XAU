@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import List, Tuple
 
 from config import TradingConfig
-from core.indicators import adx, ema
+from core.indicators import adx, atr, ema, rsi
 from core.models import Direction, MarketContext, RobotVote, TradeSignal
 from engine.risk_manager import RiskManager
 
@@ -73,6 +73,65 @@ class ConsensusEngine:
         if c_now < e21 < e50 and e21 <= e21_prev and adx_val >= 19.0 and mdi > pdi and t_bear:
             return "STRONG_BEAR", f"{tf_label} DOWNTREND kuat (EMA21<EMA50, ADX {adx_val:.1f})"
         return "NEUTRAL", f"{tf_label} transisi/ranging (ADX {adx_val:.1f})"
+
+    def _check_primary_entry_timing(self, context: MarketContext, decision: Direction) -> str:
+        """
+        Short-term M5 execution hygiene guard:
+          1. Anti-Falling-Knife / Anti-Spike: never BUY while primary TF is actively dumping
+             under EMA9 < EMA21 with consecutive red candles (or SELL into a green rocket).
+          2. Anti-FOMO / Exhaustion: never chase an overextended parabolic top/bottom far
+             above/below EMA21 when RSI is extreme.
+        """
+        if decision not in (Direction.BUY, Direction.SELL):
+            return ""
+        df = context.candles.get(context.primary_tf)
+        if df is None or len(df) < 30:
+            return ""
+
+        close = df["close"]
+        open_s = df["open"]
+        e9_s = ema(close, 9)
+        e21_s = ema(close, 21)
+        atr_s = atr(df, 14)
+        rsi_s = rsi(close, 14)
+
+        c_now = float(close.iloc[-1])
+        e9_now = float(e9_s.iloc[-1])
+        e21_now = float(e21_s.iloc[-1])
+        atr_val = max(float(atr_s.iloc[-1]), 0.5)
+        rsi_val = float(rsi_s.iloc[-1])
+
+        # Inspect last 2 closed candles (iloc[-2] and iloc[-3]) for live dump / surge confirmation
+        c2_open, c2_close = float(open_s.iloc[-2]), float(close.iloc[-2])
+        c3_open, c3_close = float(open_s.iloc[-3]), float(close.iloc[-3])
+        two_red = (c2_close < c2_open) and (c3_close < c3_open)
+        two_green = (c2_close > c2_open) and (c3_close > c3_open)
+        strong_red = (c2_open - c2_close) >= (0.85 * atr_val)
+        strong_green = (c2_close - c2_open) >= (0.85 * atr_val)
+
+        if decision == Direction.BUY:
+            if c_now < e9_now and e9_now < e21_now and (two_red or strong_red):
+                return (
+                    f"Anti-Pisau Jatuh: {context.primary_tf} sedang turun tajam di bawah EMA9/EMA21 "
+                    "(tunggu candle pantulan hijau)"
+                )
+            if (c_now - e21_now) > (2.2 * atr_val) and rsi_val > 73.0:
+                return (
+                    f"Anti-Pucuk (FOMO): Harga terlalu jauh di atas EMA21 {context.primary_tf} "
+                    f"(RSI {rsi_val:.0f}, tunggu pullback)"
+                )
+        elif decision == Direction.SELL:
+            if c_now > e9_now and e9_now > e21_now and (two_green or strong_green):
+                return (
+                    f"Anti-Lawan Lonjakan: {context.primary_tf} sedang naik tajam di atas EMA9/EMA21 "
+                    "(tunggu candle penolakan merah)"
+                )
+            if (e21_now - c_now) > (2.2 * atr_val) and rsi_val < 27.0:
+                return (
+                    f"Anti-Jurang (FOMO): Harga terlalu jauh di bawah EMA21 {context.primary_tf} "
+                    f"(RSI {rsi_val:.0f}, tunggu pullback)"
+                )
+        return ""
 
     def aggregate(self, context: MarketContext, votes: List[RobotVote]) -> TradeSignal:
         active_votes = [v for v in votes if v.available]
@@ -229,6 +288,11 @@ class ConsensusEngine:
             elif decision == Direction.SELL and sr_vote.details.get("floor_warning"):
                 sup_lvl = sr_vote.details.get("support", "")
                 blocked_reasons.append(f"Tepat di atas Support {sup_lvl} belum jebol (tunggu breakdown)")
+
+        # M5 Anti-Falling-Knife & Anti-FOMO Exhaustion Guard
+        timing_block = self._check_primary_entry_timing(context, decision)
+        if timing_block:
+            blocked_reasons.append(timing_block)
 
         if veto_reasons:
             blocked_reasons.extend(veto_reasons)

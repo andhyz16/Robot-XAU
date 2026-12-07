@@ -641,6 +641,63 @@ def test_telegram_quiet_while_in_trade_and_tp_sl_close_notice(tmp_path: Path) ->
     assert len(closed_notices) == 1
 
 
+def test_anti_falling_knife_and_anti_fomo_entry_guards(tmp_path: Path) -> None:
+    import numpy as np
+
+    cfg = _make_test_config(tmp_path)
+    cfg.apply_trading_mode("scalping")
+    provider = MarketDataProvider(cfg)
+    engine = ConsensusEngine(cfg)
+
+    buy_votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.78, 0.08, 0.14, 78.0, 0.72, True, False, "", "Lagging Bull"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.70, 0.12, 0.18, 70.0, 0.60, True, False, "", "AI Buy"),
+    ]
+
+    # Case 1: Active M5 falling knife (sharp drop below EMA9 < EMA21 with consecutive red candles) -> MUST block BUY
+    ctx_knife = provider.get_market_context(bars=120, offline_demo=True)
+    df_k = ctx_knife.candles[cfg.primary_tf].copy()
+    # Flat prior regime then sudden steep selloff on last 10 candles
+    base = np.full(len(df_k), 3800.0)
+    for i in range(1, 11):
+        base[-11 + i] = 3800.0 - i * 4.5
+    df_k["open"] = base + 2.0
+    df_k["close"] = base
+    df_k["high"] = df_k["open"] + 0.8
+    df_k["low"] = df_k["close"] - 0.8
+    ctx_knife.candles[cfg.primary_tf] = df_k
+    ctx_knife.bid = float(df_k["close"].iloc[-1])
+    ctx_knife.ask = ctx_knife.bid + 0.25
+
+    sig_knife = engine.aggregate(ctx_knife, buy_votes)
+    assert sig_knife.auto_trade_allowed is False
+    assert "Anti-Pisau Jatuh" in sig_knife.blocked_reason
+
+    # Case 2: Parabolic FOMO exhaustion top (> 2.2 * ATR above EMA21 + RSI > 73) -> MUST block BUY
+    ctx_fomo = provider.get_market_context(bars=120, offline_demo=True)
+    df_f = ctx_fomo.candles[cfg.primary_tf].copy()
+    prices = np.full(len(df_f), 3760.0)
+    # Tight flat candles (small ATR ~1.5) then explosive vertical spike on final 6 bars
+    df_f["open"] = prices - 0.4
+    df_f["close"] = prices
+    df_f["high"] = prices + 0.7
+    df_f["low"] = prices - 0.7
+    spike_vals = [3765.0, 3772.0, 3781.0, 3792.0, 3804.0, 3816.0]
+    for idx, val in enumerate(spike_vals, start=-6):
+        df_f.iloc[idx, df_f.columns.get_loc("open")] = val - 6.0
+        df_f.iloc[idx, df_f.columns.get_loc("close")] = val
+        df_f.iloc[idx, df_f.columns.get_loc("high")] = val + 0.5
+        df_f.iloc[idx, df_f.columns.get_loc("low")] = val - 6.2
+    ctx_fomo.candles[cfg.primary_tf] = df_f
+    ctx_fomo.bid = 3816.0
+    ctx_fomo.ask = 3816.25
+
+    sig_fomo = engine.aggregate(ctx_fomo, buy_votes)
+    assert sig_fomo.auto_trade_allowed is False
+    assert "Anti-Pucuk" in sig_fomo.blocked_reason
+
+
+
 
 
 

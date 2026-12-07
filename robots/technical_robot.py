@@ -151,6 +151,8 @@ class TechnicalRobot(BaseRobot):
 
         composite = weighted_sum / weight_total
 
+        primary_score = details.get(context.primary_tf, {}).get("score", 0.0) if isinstance(details.get(context.primary_tf), dict) else 0.0
+
         # Multi-timeframe confluence boost or conflict damping
         all_bull = all(s > 0.15 for s in tf_scores)
         all_bear = all(s < -0.15 for s in tf_scores)
@@ -158,6 +160,16 @@ class TechnicalRobot(BaseRobot):
             composite = float(np.clip(composite * 1.18, -1.0, 1.0))
             confluence_note = "Selaras penuh antar-timeframe"
             strength = 1.0
+        elif primary_score < -0.22 and composite > 0.0:
+            # Primary TF (e.g. M5) is actively dumping while lagging H1/M15 EMAs still look bullish
+            composite *= 0.30
+            confluence_note = "M5 sedang koreksi turun (tahan BUY, tunggu reversal selesai)"
+            strength = 0.55
+        elif primary_score > 0.22 and composite < 0.0:
+            # Primary TF (e.g. M5) is actively spiking up while lagging H1/M15 EMAs still look bearish
+            composite *= 0.30
+            confluence_note = "M5 sedang rebound naik (tahan SELL, tunggu koreksi selesai)"
+            strength = 0.55
         elif len(tf_scores) >= 2 and (max(tf_scores) > 0.20 and min(tf_scores) < -0.20):
             composite *= 0.72
             confluence_note = "Ada konflik arah antar-timeframe"
