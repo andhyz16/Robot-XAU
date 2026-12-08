@@ -87,11 +87,11 @@ input int                 InpCooldownAfterWinMin  = 10;  // Jeda wajib setelah T
 
 input group "=== 5. Breakeven, Trailing & TP Runner (Pips & Points) ==="
 input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit tercapai
-input double              InpBeTriggerPips    = 105.0;   // Profit minimal (pip) aktivasi BE ($10.50 - anti kena noise!)
+input double              InpBeTriggerPips    = 85.0;    // Profit minimal (pip) aktivasi BE ($8.50)
 input double              InpBeLockPips       = 25.0;    // Kunci profit (pip) saat BE aktif (+$2.50)
 input bool                InpUseTrailingStop  = true;    // Trailing On/Off
-input double              InpTrailFromPips    = 135.0;   // Trailing From, pip (135 pip = $13.50 - beri ruang ke TP!)
-input double              InpTrailDistPips    = 55.0;    // Trailing Distance, pip (kunci minimal +80 pip!)
+input double              InpTrailFromPips    = 100.0;   // Trailing From, pip (100 pip = $10.00 - cepat kawal profit!)
+input double              InpTrailDistPips    = 45.0;    // Trailing Distance, pip (kawal 45 pip di belakang harga!)
 input double              InpTrailStepPoints  = 5.0;     // Trailing Step, point (minimal geser SL)
 input bool                InpUseTpExtension   = true;    // Aktifkan TP Runner (Geser TP maju saat dekat TP)
 input double              InpTpExtTriggerPips = 25.0;    // Jarak sisa ke TP (pip) untuk memicu geser TP
