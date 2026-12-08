@@ -502,13 +502,15 @@ class MarketDataProvider:
             + float(getattr(last, "commission", 0.0))
         )
         reason_code = int(getattr(last, "reason", -1))
-        # MT5 DEAL_REASON_SL=4, DEAL_REASON_TP=5
+        # MT5 DEAL_REASON_EXPERT=3, DEAL_REASON_SL=4, DEAL_REASON_TP=5
         if reason_code == 5:
             close_reason = "TAKE PROFIT (TP)"
         elif reason_code == 4:
             close_reason = "STOP LOSS / TRAILING (SL)"
+        elif reason_code == 3:
+            close_reason = "TAKE PROFIT / TRAIL (STEALTH)" if pnl >= 0.0 else "STOP LOSS (STEALTH)"
         else:
-            close_reason = "CLOSED"
+            close_reason = "PROFIT CLOSED" if pnl >= 0.0 else "CLOSED"
 
         acct = mt5.account_info()
         currency = str(getattr(acct, "currency", "USD")) if acct is not None else "USD"

@@ -99,20 +99,31 @@ input double              InpTpExtStepPips    = 110.0;   // Tambahan jarak TP ma
 input double              InpTpExtLockPips    = 60.0;    // Tarik SL mengunci profit di belakang harga (pip)
 input int                 InpMaxTpExtensions  = 3;       // Maksimal kali geser TP per trade (0 = tanpa batas)
 
-input group "=== 6. Identitas & Tampilan ==="
+input group "=== 6. Mode Siluman / Stealth Anti-Stop-Hunt ==="
+input bool                InpUseStealthMode      = true;  // Sembunyikan SL/TP/BE/Trail asli dari server broker!
+input double              InpDisasterSlPips      = 300.0; // Disaster SL fisik darurat di server (jaga-jaga VPS mati)
+input int                 InpStealthMaxSpreadPts = 70;    // Tahan Virtual SL/BE jika spread melompat > X pts
+input int                 InpStealthConfirmSec   = 3;     // Harga wajib tembus Virtual SL selama X detik (anti jarum)
+input double              InpStealthJitterPips   = 4.0;   // Acak tipis Virtual SL/TP (+-X pip) agar tidak kaku mesin
+input bool                InpHideOrderComment    = true;  // Kosongkan komentar order (tampak seperti order manual)
+input bool                InpShowStealthLines    = true;  // Gambar garis lokal vSL & vTP di chart (hanya terlihat Anda)
+
+input group "=== 7. Identitas & Tampilan ==="
 input ulong               InpMagicNumber      = 20260601;
 input string              InpOrderComment     = "GoldAI_MultiRobot";
 input bool                InpShowDashboard    = true;
 input bool                InpPopupAlert       = true;
 
 //--- Global State
-CTrade g_trade;
-string g_lastTradedSignalId = "";
-string g_lastAlertSignalId  = "";
-string g_lastChannelUsed    = "NONE";
-string g_lastStatusMsg      = "Menunggu sinyal dari Python...";
-ulong  g_lastExtTicket      = 0;
-int    g_lastExtCount       = 0;
+CTrade   g_trade;
+string   g_lastTradedSignalId  = "";
+string   g_lastAlertSignalId   = "";
+string   g_lastChannelUsed     = "NONE";
+string   g_lastStatusMsg       = "Menunggu sinyal dari Python...";
+ulong    g_lastExtTicket       = 0;
+int      g_lastExtCount        = 0;
+ulong    g_stealthBreachTicket = 0;
+datetime g_stealthBreachStart  = 0;
 
 struct SignalData
 {
@@ -601,10 +612,289 @@ bool IsWithinTradingHours()
 }
 
 //+------------------------------------------------------------------+
+//| Stealth Mode Helpers (Hidden SL/TP/BE/Trail + Local Chart Lines) |
+//+------------------------------------------------------------------+
+string StealthGvKey(const ulong ticket, const string suffix)
+{
+   return StringFormat("GA_%I64u_%I64u_%s", InpMagicNumber, ticket, suffix);
+}
+
+void SaveStealthLevels(const ulong ticket, const double vsl, const double vtp, const int extCount)
+{
+   GlobalVariableSet(StealthGvKey(ticket, "VSL"), vsl);
+   GlobalVariableSet(StealthGvKey(ticket, "VTP"), vtp);
+   GlobalVariableSet(StealthGvKey(ticket, "EXT"), (double)extCount);
+}
+
+void ClearStealthState(const ulong ticket)
+{
+   GlobalVariableDel(StealthGvKey(ticket, "VSL"));
+   GlobalVariableDel(StealthGvKey(ticket, "VTP"));
+   GlobalVariableDel(StealthGvKey(ticket, "EXT"));
+   ObjectDelete(0, StringFormat("GOLDAI_VSL_%I64u", ticket));
+   ObjectDelete(0, StringFormat("GOLDAI_VTP_%I64u", ticket));
+   if(g_stealthBreachTicket == ticket)
+   {
+      g_stealthBreachTicket = 0;
+      g_stealthBreachStart  = 0;
+   }
+}
+
+void DrawStealthHLine(const string name, const double price, const color clr, const string tooltip)
+{
+   if(!InpShowStealthLines || price <= 0.0)
+   {
+      ObjectDelete(0, name);
+      return;
+   }
+   if(ObjectFind(0, name) < 0)
+      ObjectCreate(0, name, OBJ_HLINE, 0, 0, price);
+   ObjectSetDouble(0, name, OBJPROP_PRICE, price);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DASH);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, 1);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_BACK, true);
+   ObjectSetString(0, name, OBJPROP_TOOLTIP, tooltip);
+}
+
+void CleanupOrphanStealthLines()
+{
+   int total = ObjectsTotal(0, 0, -1);
+   for(int i = total - 1; i >= 0; i--)
+   {
+      string name = ObjectName(0, i, 0, -1);
+      bool isVsl = (StringFind(name, "GOLDAI_VSL_") == 0);
+      bool isVtp = (StringFind(name, "GOLDAI_VTP_") == 0);
+      if(!isVsl && !isVtp) continue;
+
+      string ticketStr = StringSubstr(name, 11);
+      ulong ticket = (ulong)StringToInteger(ticketStr);
+      if(ticket == 0 || !PositionSelectByTicket(ticket))
+         ClearStealthState(ticket);
+   }
+}
+
+double RandomJitterPips()
+{
+   if(InpStealthJitterPips <= 0.0) return 0.0;
+   double u = ((double)MathRand() / 32767.0) * 2.0 - 1.0; // [-1.0 .. +1.0]
+   return u * InpStealthJitterPips;
+}
+
+ulong FindLatestOpenPositionTicket()
+{
+   ulong latestTicket = 0;
+   datetime latestTime = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+      datetime openT = (datetime)PositionGetInteger(POSITION_TIME);
+      if(openT >= latestTime)
+      {
+         latestTime   = openT;
+         latestTicket = ticket;
+      }
+   }
+   return latestTicket;
+}
+
+void ManageStealthPositions()
+{
+   double pipSize = GetPipSize();
+   int    digits  = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ask     = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   long   spread  = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+
+      long   ptype = PositionGetInteger(POSITION_TYPE);
+      double openP = PositionGetDouble(POSITION_PRICE_OPEN);
+      double curSL = PositionGetDouble(POSITION_SL);
+      double curTP = PositionGetDouble(POSITION_TP);
+
+      string kSL  = StealthGvKey(ticket, "VSL");
+      string kTP  = StealthGvKey(ticket, "VTP");
+      string kExt = StealthGvKey(ticket, "EXT");
+
+      double vSL = 0.0;
+      double vTP = 0.0;
+      int    extCount = 0;
+
+      // Self-heal initialization if position opened before Stealth or after MT5 restart
+      if(GlobalVariableCheck(kSL) && GlobalVariableCheck(kTP))
+      {
+         vSL      = GlobalVariableGet(kSL);
+         vTP      = GlobalVariableGet(kTP);
+         extCount = GlobalVariableCheck(kExt) ? (int)MathRound(GlobalVariableGet(kExt)) : 0;
+      }
+      else
+      {
+         double slOff = InpStopLossPips * pipSize;
+         double tpOff = InpTakeProfitPips * pipSize;
+         if(ptype == POSITION_TYPE_BUY)
+         {
+            vSL = (curSL > 0.0 && MathAbs(openP - curSL) < (InpDisasterSlPips - 20.0) * pipSize)
+                  ? curSL : NormalizeDouble(openP - slOff, digits);
+            vTP = (curTP > openP) ? curTP : NormalizeDouble(openP + tpOff, digits);
+         }
+         else
+         {
+            vSL = (curSL > 0.0 && MathAbs(curSL - openP) < (InpDisasterSlPips - 20.0) * pipSize)
+                  ? curSL : NormalizeDouble(openP + slOff, digits);
+            vTP = (curTP > 0.0 && curTP < openP) ? curTP : NormalizeDouble(openP - tpOff, digits);
+         }
+         SaveStealthLevels(ticket, vSL, vTP, 0);
+      }
+
+      bool levelsChanged = false;
+      bool tpHit         = false;
+      bool slBreached    = false;
+
+      if(ptype == POSITION_TYPE_BUY)
+      {
+         double profitPips = (bid - openP) / pipSize;
+         if(InpUseBreakeven && profitPips >= InpBeTriggerPips)
+         {
+            double beSL = NormalizeDouble(openP + InpBeLockPips * pipSize, digits);
+            if(beSL > vSL) { vSL = beSL; levelsChanged = true; }
+         }
+         if(InpUseTrailingStop && profitPips >= InpTrailFromPips)
+         {
+            double trailSL = NormalizeDouble(bid - InpTrailDistPips * pipSize, digits);
+            if(trailSL > vSL) { vSL = trailSL; levelsChanged = true; }
+         }
+         if(InpUseTpExtension && vTP > openP && bid > openP &&
+            (InpMaxTpExtensions == 0 || extCount < InpMaxTpExtensions))
+         {
+            double distToTpPips = (vTP - bid) / pipSize;
+            if(distToTpPips <= InpTpExtTriggerPips)
+            {
+               vTP = NormalizeDouble(vTP + InpTpExtStepPips * pipSize, digits);
+               double lockSL      = NormalizeDouble(bid - InpTpExtLockPips * pipSize, digits);
+               double minProfitSL = NormalizeDouble(openP + 10.0 * pipSize, digits);
+               if(lockSL < minProfitSL) lockSL = minProfitSL;
+               if(lockSL > vSL) vSL = lockSL;
+               extCount++;
+               levelsChanged = true;
+               g_lastStatusMsg = StringFormat("STEALTH TP RUNNER #%d: vTP->%.2f | vSL->%.2f", extCount, vTP, vSL);
+               Print(g_lastStatusMsg);
+            }
+         }
+         tpHit      = (vTP > 0.0 && bid >= vTP);
+         slBreached = (vSL > 0.0 && bid <= vSL);
+      }
+      else if(ptype == POSITION_TYPE_SELL)
+      {
+         double profitPips = (openP - ask) / pipSize;
+         if(InpUseBreakeven && profitPips >= InpBeTriggerPips)
+         {
+            double beSL = NormalizeDouble(openP - InpBeLockPips * pipSize, digits);
+            if(vSL == 0.0 || beSL < vSL) { vSL = beSL; levelsChanged = true; }
+         }
+         if(InpUseTrailingStop && profitPips >= InpTrailFromPips)
+         {
+            double trailSL = NormalizeDouble(ask + InpTrailDistPips * pipSize, digits);
+            if(vSL == 0.0 || trailSL < vSL) { vSL = trailSL; levelsChanged = true; }
+         }
+         if(InpUseTpExtension && vTP > 0.0 && vTP < openP && ask < openP &&
+            (InpMaxTpExtensions == 0 || extCount < InpMaxTpExtensions))
+         {
+            double distToTpPips = (ask - vTP) / pipSize;
+            if(distToTpPips <= InpTpExtTriggerPips)
+            {
+               vTP = NormalizeDouble(vTP - InpTpExtStepPips * pipSize, digits);
+               double lockSL      = NormalizeDouble(ask + InpTpExtLockPips * pipSize, digits);
+               double minProfitSL = NormalizeDouble(openP - 10.0 * pipSize, digits);
+               if(lockSL > minProfitSL) lockSL = minProfitSL;
+               if(vSL == 0.0 || lockSL < vSL) vSL = lockSL;
+               extCount++;
+               levelsChanged = true;
+               g_lastStatusMsg = StringFormat("STEALTH TP RUNNER #%d: vTP->%.2f | vSL->%.2f", extCount, vTP, vSL);
+               Print(g_lastStatusMsg);
+            }
+         }
+         tpHit      = (vTP > 0.0 && ask <= vTP);
+         slBreached = (vSL > 0.0 && ask >= vSL);
+      }
+
+      if(levelsChanged)
+         SaveStealthLevels(ticket, vSL, vTP, extCount);
+
+      DrawStealthHLine(StringFormat("GOLDAI_VSL_%I64u", ticket), vSL, clrTomato,
+                       StringFormat("Stealth Virtual SL #%I64u: %.2f (Tersembunyi dari Broker)", ticket, vSL));
+      DrawStealthHLine(StringFormat("GOLDAI_VTP_%I64u", ticket), vTP, clrLime,
+                       StringFormat("Stealth Virtual TP #%I64u: %.2f (Tersembunyi dari Broker)", ticket, vTP));
+
+      // 1. Virtual TP hits -> Close INSTANTLY (0s delay) to lock full profit!
+      if(tpHit)
+      {
+         if(g_trade.PositionClose(ticket))
+         {
+            g_lastStatusMsg = StringFormat("STEALTH TP TERCAPAI #%I64u @ %.2f", ticket, (ptype == POSITION_TYPE_BUY ? bid : ask));
+            Print(g_lastStatusMsg);
+            ClearStealthState(ticket);
+         }
+         continue;
+      }
+
+      // 2. Virtual SL/BE breach -> Apply Anti-Spread-Spike & Anti-Wick confirmation!
+      if(slBreached)
+      {
+         if(InpStealthMaxSpreadPts > 0 && spread > InpStealthMaxSpreadPts)
+         {
+            g_lastStatusMsg = StringFormat("STEALTH: Tahan vSL saat spread spike (%d > %d pts)", (int)spread, InpStealthMaxSpreadPts);
+            if(g_stealthBreachTicket == ticket) g_stealthBreachStart = 0;
+            continue;
+         }
+
+         if(g_stealthBreachTicket != ticket || g_stealthBreachStart == 0)
+         {
+            g_stealthBreachTicket = ticket;
+            g_stealthBreachStart  = TimeLocal();
+         }
+
+         long heldSec = (long)(TimeLocal() - g_stealthBreachStart);
+         if(heldSec >= MathMax(0, InpStealthConfirmSec))
+         {
+            if(g_trade.PositionClose(ticket))
+            {
+               g_lastStatusMsg = StringFormat("STEALTH SL/BE TERPICU #%I64u @ %.2f", ticket, (ptype == POSITION_TYPE_BUY ? bid : ask));
+               Print(g_lastStatusMsg);
+               ClearStealthState(ticket);
+            }
+         }
+      }
+      else if(g_stealthBreachTicket == ticket)
+      {
+         // Wick snapped back safely! Cancel breach timer.
+         g_stealthBreachStart = 0;
+      }
+   }
+
+   CleanupOrphanStealthLines();
+}
+
+//+------------------------------------------------------------------+
 //| Active Position Management: BE, Trailing Stop & TP Runner        |
 //+------------------------------------------------------------------+
 void ManageOpenPositions()
 {
+   if(InpUseStealthMode)
+   {
+      ManageStealthPositions();
+      return;
+   }
+
    if(!InpUseBreakeven && !InpUseTrailingStop && !InpUseTpExtension) return;
 
    double point       = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
@@ -890,8 +1180,15 @@ void ProcessSignalExecution()
    if(InpSlTpMode == SLTP_FIXED_PIPS)
    {
       // Wide breathing SL/TP directly in Gold pips (1 pip = $0.10 = 10 pts)
-      double slOffset = InpStopLossPips * pipSize;
-      double tpOffset = InpTakeProfitPips * pipSize;
+      double slPipsEff = InpStopLossPips;
+      double tpPipsEff = InpTakeProfitPips;
+      if(InpUseStealthMode && InpStealthJitterPips > 0.0)
+      {
+         slPipsEff = MathMax(40.0, slPipsEff + RandomJitterPips());
+         tpPipsEff = MathMax(60.0, tpPipsEff + RandomJitterPips());
+      }
+      double slOffset = slPipsEff * pipSize;
+      double tpOffset = tpPipsEff * pipSize;
       if(g_sig.decision == "BUY")
       {
          sl = (InpStopLossPips > 0.0) ? NormalizeDouble(ask - slOffset, digits) : 0.0;
@@ -935,20 +1232,58 @@ void ProcessSignalExecution()
    }
 
    double lot = CalculateLotSize(slDist);
+
+   // In Stealth Mode: hide true SL/TP from broker; send only far Disaster SL & blank comment!
+   double sendSL = sl;
+   double sendTP = tp;
    string comment = InpOrderComment + "|" + IntegerToString((int)MathRound(g_sig.final_confidence)) + "%";
+   if(InpUseStealthMode)
+   {
+      sendTP = 0.0;
+      if(InpDisasterSlPips > 0.0)
+      {
+         double disOff = MathMax(InpDisasterSlPips * pipSize, slDist + 50.0 * pipSize);
+         sendSL = (g_sig.decision == "BUY")
+                  ? NormalizeDouble(ask - disOff, digits)
+                  : NormalizeDouble(bid + disOff, digits);
+      }
+      else
+      {
+         sendSL = 0.0;
+      }
+      if(InpHideOrderComment)
+         comment = "";
+   }
 
    bool ok = false;
    if(g_sig.decision == "BUY")
-      ok = g_trade.Buy(lot, _Symbol, ask, sl, tp, comment);
+      ok = g_trade.Buy(lot, _Symbol, ask, sendSL, sendTP, comment);
    else
-      ok = g_trade.Sell(lot, _Symbol, bid, sl, tp, comment);
+      ok = g_trade.Sell(lot, _Symbol, bid, sendSL, sendTP, comment);
 
    if(ok && (g_trade.ResultRetcode() == TRADE_RETCODE_DONE || g_trade.ResultRetcode() == TRADE_RETCODE_PLACED))
    {
       g_lastTradedSignalId = g_sig.signal_id;
       ulong ticket = g_trade.ResultOrder();
       double fillP = g_trade.ResultPrice();
-      g_lastStatusMsg = StringFormat("TEREKSEKUSI %s %.2f lot @ %.2f (#%I64u)", g_sig.decision, lot, fillP, ticket);
+      if(InpUseStealthMode)
+      {
+         ulong posTicket = PositionSelectByTicket(ticket) ? ticket : FindLatestOpenPositionTicket();
+         if(posTicket > 0)
+         {
+            SaveStealthLevels(posTicket, sl, tp, 0);
+            DrawStealthHLine(StringFormat("GOLDAI_VSL_%I64u", posTicket), sl, clrTomato,
+                             StringFormat("Stealth Virtual SL #%I64u: %.2f (Tersembunyi dari Broker)", posTicket, sl));
+            DrawStealthHLine(StringFormat("GOLDAI_VTP_%I64u", posTicket), tp, clrLime,
+                             StringFormat("Stealth Virtual TP #%I64u: %.2f (Tersembunyi dari Broker)", posTicket, tp));
+         }
+         g_lastStatusMsg = StringFormat("STEALTH %s %.2f lot @ %.2f (vSL %.2f | vTP %.2f)",
+                                        g_sig.decision, lot, fillP, sl, tp);
+      }
+      else
+      {
+         g_lastStatusMsg = StringFormat("TEREKSEKUSI %s %.2f lot @ %.2f (#%I64u)", g_sig.decision, lot, fillP, ticket);
+      }
       ReportExecutionToBridge(g_sig.signal_id, "EXECUTED", ticket, g_sig.decision, lot, fillP, sl, tp, "OK");
    }
    else
@@ -1000,8 +1335,9 @@ void DrawDashboard()
    y += 22;
 
    string modeStr = (InpExecutionMode == MODE_AUTO_TRADE) ? "AUTO-TRADE" : "SIGNAL-ONLY";
-   SetHudLabel("GOLDAI_META", StringFormat("Mode: %s | Bridge: %s | Spread: %d pts",
-               modeStr, g_lastChannelUsed, (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD)), x, y, C'175,185,200', 8);
+   string stealthStr = InpUseStealthMode ? "STEALTH" : "HARD-SL";
+   SetHudLabel("GOLDAI_META", StringFormat("Mode: %s (%s) | %s | Spread: %d pts",
+               modeStr, stealthStr, g_lastChannelUsed, (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD)), x, y, C'175,185,200', 8);
    y += step;
 
    if(!g_sig.valid)
@@ -1127,6 +1463,7 @@ void PollSignal()
 //+------------------------------------------------------------------+
 int OnInit()
 {
+   MathSrand((uint)GetTickCount());
    g_trade.SetExpertMagicNumber(InpMagicNumber);
    g_trade.SetTypeFilling(DetectFillingMode());
    g_trade.SetDeviationInPoints(30);
@@ -1135,7 +1472,8 @@ int OnInit()
    EventSetTimer(MathMax(2, InpPollSeconds));
    PollSignal();
 
-   Print("GoldAI_MasterBridge_EA initialized on ", _Symbol, " | Magic: ", InpMagicNumber);
+   Print("GoldAI_MasterBridge_EA initialized on ", _Symbol, " | Magic: ", InpMagicNumber,
+         " | Stealth: ", (InpUseStealthMode ? "ON" : "OFF"));
    return INIT_SUCCEEDED;
 }
 
@@ -1148,6 +1486,7 @@ void OnDeinit(const int reason)
 void OnTimer()
 {
    PollSignal();
+   ManageOpenPositions();
 }
 
 void OnTick()
