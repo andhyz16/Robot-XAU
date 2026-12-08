@@ -146,7 +146,7 @@ class TelegramNotifier:
             f"• Harga Close : <code>{deal.get('close_price', 0.0)}</code>\n"
             f"• Hasil Trade : {pnl_dot} <b>{pnl:+,.2f} {cur}</b>\n"
             f"• Saldo Terbaru : <b>{deal.get('balance', 0.0):,.2f} {cur}</b>\n\n"
-            "<i>Robot sekarang kembali memantau pasar untuk peluang entry berikutnya (BUY/SELL ≥ 55%)...</i>"
+            f"<i>Robot sekarang kembali memantau pasar untuk peluang entry berikutnya (BUY/SELL ≥ {self.config.telegram_min_confidence:.0f}%)...</i>"
         )
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage"
         payload = {

@@ -317,14 +317,27 @@ def test_smc_liquidity_sweep_detection(tmp_path: Path) -> None:
 
 
 def test_smart_abstention_consensus_and_scalping_mode(tmp_path: Path) -> None:
+    import numpy as np
+
     cfg = _make_test_config(tmp_path)
     cfg.apply_trading_mode("scalping")
     assert cfg.primary_tf == "M5"
     assert cfg.scan_interval_seconds == 60
-    assert cfg.auto_trade_min_confidence == 60.0
+    assert cfg.auto_trade_min_confidence == 70.0
 
     provider = MarketDataProvider(cfg)
     ctx = provider.get_market_context(bars=220, offline_demo=True)
+    # Give M15 a clear bullish trend so sideways-chop guard recognizes a trending market
+    for tf in (cfg.primary_tf, cfg.trend_tf):
+        df = ctx.candles[tf].copy()
+        ramp = np.linspace(3700.0, 3780.0, len(df))
+        df["open"] = ramp - 0.5
+        df["close"] = ramp
+        df["high"] = ramp + 1.5
+        df["low"] = ramp - 1.5
+        ctx.candles[tf] = df
+    ctx.bid = 3780.0
+    ctx.ask = 3780.25
 
     # Technical + AI Ensemble strongly agree BUY while 4 event-driven robots abstain (WAIT 84%)
     votes = [
@@ -339,7 +352,7 @@ def test_smart_abstention_consensus_and_scalping_mode(tmp_path: Path) -> None:
     engine = ConsensusEngine(cfg)
     sig = engine.aggregate(ctx, votes)
     assert sig.decision == Direction.BUY
-    assert sig.final_confidence >= 65.0
+    assert sig.final_confidence >= 70.0
     assert sig.auto_trade_allowed is True
     assert sig.risk_levels is not None and sig.risk_levels.tp2 > sig.risk_levels.entry > sig.risk_levels.stop_loss
 
@@ -695,6 +708,75 @@ def test_anti_falling_knife_and_anti_fomo_entry_guards(tmp_path: Path) -> None:
     sig_fomo = engine.aggregate(ctx_fomo, buy_votes)
     assert sig_fomo.auto_trade_allowed is False
     assert "Anti-Pucuk" in sig_fomo.blocked_reason
+
+
+def test_sniper_70_quorum_and_sideways_chop_guard(tmp_path: Path) -> None:
+    import numpy as np
+
+    cfg = _make_test_config(tmp_path)
+    cfg.apply_trading_mode("scalping")
+    assert cfg.auto_trade_min_confidence == 70.0
+    assert cfg.telegram_min_confidence == 70.0
+
+    provider = MarketDataProvider(cfg)
+    engine = ConsensusEngine(cfg)
+
+    # Helper: trending context (clean healthy uptrend with realistic pullbacks on M5/M15/H1)
+    def _trending_ctx():
+        ctx = provider.get_market_context(bars=120, offline_demo=True)
+        t = np.arange(120)
+        wave = 1.2 * np.sin(t * 0.8)
+        for tf in (cfg.primary_tf, cfg.trend_tf, cfg.confirm_tf):
+            df = ctx.candles[tf].copy()
+            ramp = np.linspace(3700.0, 3760.0, len(df)) + wave
+            df["open"] = ramp - 0.5
+            df["close"] = ramp
+            df["high"] = ramp + 2.2
+            df["low"] = ramp - 2.2
+            ctx.candles[tf] = df
+        ctx.bid = float(ctx.candles[cfg.primary_tf]["close"].iloc[-1])
+        ctx.ask = ctx.bid + 0.25
+        return ctx
+
+    # 1. Lone single robot voting BUY (even high score) MUST be blocked by Sniper Quorum
+    lone_votes = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.82, 0.06, 0.12, 82.0, 0.78, True, False, "", "Lone Tech"),
+        RobotVote("neural_network", "AI", Direction.WAIT, 0.35, 0.35, 0.30, 35.0, 0.0, True, False, "", "Neutral"),
+        RobotVote("sr_price_action", "SR", Direction.WAIT, 0.08, 0.08, 0.84, 84.0, 0.0, True, False, "", "No setup"),
+    ]
+    sig_lone = engine.aggregate(_trending_ctx(), lone_votes)
+    assert sig_lone.auto_trade_allowed is False
+    assert "Kuorum Sniper" in sig_lone.blocked_reason
+
+    # 2. Dead sideways choppy M15 box (like Dec 8 3766-3790) MUST block BUY without S/R confirmation
+    ctx_chop = provider.get_market_context(bars=120, offline_demo=True)
+    df_c = ctx_chop.candles[cfg.trend_tf].copy()
+    # Oscillate flat inside 3766..3790 -> low ADX and upper-box close near 3784
+    t = np.arange(len(df_c))
+    osc = 3778.0 + 7.0 * np.sin(t * 0.9)
+    df_c["open"] = osc - 1.5
+    df_c["close"] = osc
+    df_c["high"] = osc + 3.5
+    df_c["low"] = osc - 3.5
+    df_c.iloc[-1, df_c.columns.get_loc("close")] = 3785.0
+    ctx_chop.candles[cfg.trend_tf] = df_c
+    ctx_chop.bid = 3785.0
+    ctx_chop.ask = 3785.25
+
+    strong_pair = [
+        RobotVote("technical", "Tech", Direction.BUY, 0.80, 0.08, 0.12, 80.0, 0.75, True, False, "", "Bull"),
+        RobotVote("neural_network", "AI", Direction.BUY, 0.75, 0.10, 0.15, 75.0, 0.65, True, False, "", "AI Bull"),
+    ]
+    sig_chop = engine.aggregate(ctx_chop, strong_pair)
+    assert sig_chop.auto_trade_allowed is False
+    assert ("Sideways" in sig_chop.blocked_reason) or ("Area Mahal" in sig_chop.blocked_reason)
+
+    # 3. Clean trending market + 2 heavyweight robots agreeing >= 70% -> PASSES Sniper Gate!
+    sig_sniper = engine.aggregate(_trending_ctx(), strong_pair)
+    assert sig_sniper.decision == Direction.BUY
+    assert sig_sniper.final_confidence >= 70.0
+    assert sig_sniper.auto_trade_allowed is True
+
 
 
 

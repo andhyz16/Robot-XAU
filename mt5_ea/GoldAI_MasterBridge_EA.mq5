@@ -55,7 +55,7 @@ input int                 InpPollSeconds      = 5;       // Interval cek sinyal 
 input int                 InpMaxSignalAgeSec  = 900;     // Abaikan sinyal lebih tua dari 15 menit
 
 input group "=== 2. Filter Keyakinan, Arah & Jam ==="
-input double              InpMinConfidence    = 60.0;    // Keyakinan minimal (%) untuk Auto-Trade
+input double              InpMinConfidence    = 70.0;    // Keyakinan minimal (%) untuk Auto-Trade (Sniper >= 70%)
 input bool                InpRespectPyGate    = true;    // Hormati filter news/sesi dari Python
 input bool                InpOnlyBuy          = false;   // Hanya izinkan BUY
 input bool                InpOnlySell         = false;   // Hanya izinkan SELL
@@ -68,18 +68,18 @@ input int                 InpFinishHour       = 22;      // Jam selesai trading 
 
 input group "=== 3. Take Profit & Stop Loss (1 Pip XAU = $0.10 = 10 pts) ==="
 input ENUM_SLTP_MODE      InpSlTpMode         = SLTP_FIXED_PIPS;
-input double              InpTakeProfitPips   = 200.0;   // TakeProfit, pip (200 pip = $20.00 | RR 1:1.67)
-input double              InpStopLossPips     = 120.0;   // StopLoss, pip (120 pip = $12.00 | Hemat Risiko!)
+input double              InpTakeProfitPips   = 160.0;   // TakeProfit, pip (160 pip = $16.00 | RR 1:1.45 realistis!)
+input double              InpStopLossPips     = 110.0;   // StopLoss, pip (110 pip = $11.00 | Efisien untuk Sniper!)
 input ENUM_TP_TARGET      InpTpTarget         = TP_TARGET_2; // Target TP jika mode Python Dinamis
 
 input group "=== 4. Manajemen Risiko, Lot Dinamis & Circuit Breaker ==="
 input ENUM_LOT_MODE       InpLotMode          = LOT_DYNAMIC_RISK_PCT;
-input double              InpRiskPercent      = 1.5;     // Risiko per trade (% dari Balance) [Mode Risk %]
-input double              InpBalancePerStep   = 1000.0;  // Kelipatan saldo per step lot [Mode Balance Step]
+input double              InpRiskPercent      = 2.5;     // Risiko per trade (% dari Balance) [Sniper: ~0.02 di 900 USC]
+input double              InpBalancePerStep   = 500.0;   // Kelipatan saldo per step lot [Mode Balance Step]
 input double              InpLotPerStep       = 0.01;    // Lot per step saldo [Mode Balance Step]
-input double              InpFixedLot         = 0.01;    // Lot tetap [Mode Lot Tetap]
-input double              InpMaxLot           = 0.50;    // Batas maksimal lot pengaman (compound sampai 0.50)
-input double              InpMaxDailyLossPct  = 3.0;     // Stop Auto-Trade jika rugi harian >= % ini
+input double              InpFixedLot         = 0.02;    // Lot tetap [Mode Lot Tetap]
+input double              InpMaxLot           = 1.00;    // Batas maksimal lot pengaman (compound sampai 1.00)
+input double              InpMaxDailyLossPct  = 5.0;     // Stop Auto-Trade jika rugi harian >= % ini (maks ~2 SL/hari)
 input int                 InpMaxConsecLosses  = 2;       // Circuit Breaker: istirahat setelah X kali loss beruntun
 input int                 InpLossCooldownMin  = 120;     // Lama istirahat Circuit Breaker (menit)
 input int                 InpCooldownAfterLossMin = 20;  // Jeda wajib setelah 1x SL (menit) - anti tangkap pisau jatuh
@@ -87,16 +87,16 @@ input int                 InpCooldownAfterWinMin  = 10;  // Jeda wajib setelah T
 
 input group "=== 5. Breakeven, Trailing & TP Runner (Pips & Points) ==="
 input bool                InpUseBreakeven     = true;    // Pindahkan SL ke Breakeven saat profit tercapai
-input double              InpBeTriggerPips    = 80.0;    // Profit minimal (pip) untuk aktivasi BE ($8.00)
-input double              InpBeLockPips       = 15.0;    // Kunci profit (pip) saat BE aktif (+$1.50)
+input double              InpBeTriggerPips    = 105.0;   // Profit minimal (pip) aktivasi BE ($10.50 - anti kena noise!)
+input double              InpBeLockPips       = 25.0;    // Kunci profit (pip) saat BE aktif (+$2.50)
 input bool                InpUseTrailingStop  = true;    // Trailing On/Off
-input double              InpTrailFromPips    = 110.0;   // Trailing From, pip (110 pip = $11.00)
-input double              InpTrailDistPips    = 75.0;    // Trailing Distance, pip (75 pip = $7.50)
+input double              InpTrailFromPips    = 135.0;   // Trailing From, pip (135 pip = $13.50 - beri ruang ke TP!)
+input double              InpTrailDistPips    = 55.0;    // Trailing Distance, pip (kunci minimal +80 pip!)
 input double              InpTrailStepPoints  = 5.0;     // Trailing Step, point (minimal geser SL)
 input bool                InpUseTpExtension   = true;    // Aktifkan TP Runner (Geser TP maju saat dekat TP)
 input double              InpTpExtTriggerPips = 25.0;    // Jarak sisa ke TP (pip) untuk memicu geser TP
-input double              InpTpExtStepPips    = 120.0;   // Tambahan jarak TP maju (pip) tiap ekstensi (+$12)
-input double              InpTpExtLockPips    = 65.0;    // Tarik SL mengunci profit di belakang harga (pip)
+input double              InpTpExtStepPips    = 110.0;   // Tambahan jarak TP maju (pip) tiap ekstensi (+$11)
+input double              InpTpExtLockPips    = 60.0;    // Tarik SL mengunci profit di belakang harga (pip)
 input int                 InpMaxTpExtensions  = 3;       // Maksimal kali geser TP per trade (0 = tanpa batas)
 
 input group "=== 6. Identitas & Tampilan ==="

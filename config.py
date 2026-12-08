@@ -73,9 +73,11 @@ class TradingConfig:
     confirm_tf: str = field(default_factory=lambda: os.getenv("CONFIRMATION_TIMEFRAME", "H1"))
     scan_interval_seconds: int = field(default_factory=lambda: _env_int("SCAN_INTERVAL_SECONDS", 60))
 
-    # Confidence & Risk Settings
+    # Confidence & Risk Settings (Sniper >= 70% default for Auto-Trade & Telegram)
     min_signal_confidence: float = field(default_factory=lambda: _env_float("MIN_SIGNAL_CONFIDENCE", 55.0))
-    auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 60.0))
+    auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 70.0))
+    sniper_min_agreeing_robots: int = field(default_factory=lambda: _env_int("SNIPER_MIN_AGREEING_ROBOTS", 2))
+    sniper_min_agreeing_weight: float = field(default_factory=lambda: _env_float("SNIPER_MIN_AGREEING_WEIGHT", 0.30))
     min_risk_reward: float = field(default_factory=lambda: _env_float("MIN_RISK_REWARD", 1.2))
     atr_sl_multiplier: float = field(default_factory=lambda: _env_float("ATR_SL_MULTIPLIER", 1.25))
     tp1_rr: float = field(default_factory=lambda: _env_float("TP1_RR", 1.0))
@@ -94,7 +96,7 @@ class TradingConfig:
             self.confirm_tf = "H1"
             self.scan_interval_seconds = 60
             self.min_signal_confidence = 55.0
-            self.auto_trade_min_confidence = 60.0
+            self.auto_trade_min_confidence = 70.0
             self.min_risk_reward = 1.2
             self.atr_sl_multiplier = 1.25
             self.tp1_rr = 1.0
@@ -107,7 +109,7 @@ class TradingConfig:
             self.confirm_tf = "H4"
             self.scan_interval_seconds = 300
             self.min_signal_confidence = 60.0
-            self.auto_trade_min_confidence = 65.0
+            self.auto_trade_min_confidence = 70.0
             self.min_risk_reward = 1.5
             self.atr_sl_multiplier = 1.5
             self.tp1_rr = 1.2
@@ -144,7 +146,7 @@ class TradingConfig:
     telegram_chat_id: str = field(default_factory=lambda: os.getenv("TELEGRAM_CHAT_ID", "").strip())
     telegram_cooldown_minutes: int = field(default_factory=lambda: _env_int("TELEGRAM_COOLDOWN_MINUTES", 15))
     telegram_send_wait_signals: bool = field(default_factory=lambda: _env_bool("TELEGRAM_SEND_WAIT_SIGNALS", False))
-    telegram_min_confidence: float = field(default_factory=lambda: _env_float("TELEGRAM_MIN_CONFIDENCE", 55.0))
+    telegram_min_confidence: float = field(default_factory=lambda: _env_float("TELEGRAM_MIN_CONFIDENCE", 70.0))
     telegram_silent_while_in_trade: bool = field(default_factory=lambda: _env_bool("TELEGRAM_SILENT_WHILE_IN_TRADE", True))
 
     # Bridge Server Configuration

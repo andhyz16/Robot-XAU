@@ -133,6 +133,71 @@ class ConsensusEngine:
                 )
         return ""
 
+    def _check_sideways_chop_guard(
+        self,
+        context: MarketContext,
+        decision: Direction,
+        active_votes: List[RobotVote],
+    ) -> str:
+        """
+        Prevents entering repeatedly inside a flat sideways box (like Dec 8 3766-3790 chop):
+          1. Dead Sideways Chop (ADX < 18 on trend TF) without confirmed S/R Price Action setup -> WAIT.
+          2. Bad Box Location in Weak-Trend Range (ADX < 24): never BUY in upper 32% of the box
+             or SELL in lower 32% of the box unless S/R Price Action confirmed a breakout.
+        """
+        if decision not in (Direction.BUY, Direction.SELL):
+            return ""
+
+        tf_lbl = context.trend_tf
+        df = context.candles.get(tf_lbl)
+        if df is None or len(df) < 40:
+            tf_lbl = context.primary_tf
+            df = context.candles.get(tf_lbl)
+        if df is None or len(df) < 40:
+            return ""
+
+        adx_series, _, _ = adx(df, 14)
+        adx_val = float(adx_series.iloc[-1])
+
+        sr_vote = next((v for v in active_votes if v.robot_name == "sr_price_action"), None)
+        sr_setup = ""
+        if sr_vote is not None and sr_vote.direction == decision and isinstance(sr_vote.details, dict):
+            sr_setup = str(sr_vote.details.get("setup", ""))
+        has_sr_confirmation = sr_setup in (
+            "RESISTANCE_BREAKOUT_BUY",
+            "SUPPORT_REJECTION_BUY",
+            "SUPPORT_BREAKDOWN_SELL",
+            "RESISTANCE_REJECTION_SELL",
+        )
+        has_sr_breakout = sr_setup in ("RESISTANCE_BREAKOUT_BUY", "SUPPORT_BREAKDOWN_SELL")
+
+        if adx_val < 18.0 and not has_sr_confirmation:
+            return (
+                f"Pasar Sideways/Choppy (ADX {tf_lbl} {adx_val:.1f} < 18) "
+                "— tunggu tren kuat atau konfirmasi S/R jelas"
+            )
+
+        # In non-trending / weak-trend range (ADX < 24), block buying the ceiling or selling the floor
+        if adx_val < 24.0 and not has_sr_breakout:
+            recent = df.iloc[-40:]
+            box_hi = float(recent["high"].max())
+            box_lo = float(recent["low"].min())
+            span = box_hi - box_lo
+            if span > 1.0:
+                c_now = float(df["close"].iloc[-1])
+                range_pos = (c_now - box_lo) / span
+                if decision == Direction.BUY and range_pos > 0.68:
+                    return (
+                        f"Area Mahal di Sideways Box ({range_pos * 100:.0f}% rentang {tf_lbl}) "
+                        "— hindari BUY di atap kotak"
+                    )
+                if decision == Direction.SELL and range_pos < 0.32:
+                    return (
+                        f"Area Murah di Sideways Box ({range_pos * 100:.0f}% rentang {tf_lbl}) "
+                        "— hindari SELL di dasar kotak"
+                    )
+        return ""
+
     def aggregate(self, context: MarketContext, votes: List[RobotVote]) -> TradeSignal:
         active_votes = [v for v in votes if v.available]
         veto_reasons = [v.veto_reason for v in votes if v.veto_trade and v.veto_reason]
@@ -293,6 +358,27 @@ class ConsensusEngine:
         timing_block = self._check_primary_entry_timing(context, decision)
         if timing_block:
             blocked_reasons.append(timing_block)
+
+        # Sniper Multi-Robot Quorum Gate: require >= N agreeing robots with combined base weight >= threshold
+        if decision in (Direction.BUY, Direction.SELL):
+            agreeing = [
+                v for v in active_votes
+                if v.direction == decision and effective_weights.get(v.robot_name, 0.0) > 0.0
+            ]
+            agreeing_weight = sum(float(self.config.robot_weights.get(v.robot_name, 0.0)) for v in agreeing)
+            if (
+                len(agreeing) < self.config.sniper_min_agreeing_robots
+                or agreeing_weight < self.config.sniper_min_agreeing_weight - 1e-6
+            ):
+                blocked_reasons.append(
+                    f"Kuorum Sniper belum cukup ({len(agreeing)}/{self.config.sniper_min_agreeing_robots} robot sepakat, "
+                    f"bobot {agreeing_weight:.2f}/{self.config.sniper_min_agreeing_weight:.2f})"
+                )
+
+        # Sideways Chop & Box-Location Guard (prevents over-trading flat ranges)
+        chop_block = self._check_sideways_chop_guard(context, decision, active_votes)
+        if chop_block:
+            blocked_reasons.append(chop_block)
 
         if veto_reasons:
             blocked_reasons.extend(veto_reasons)
