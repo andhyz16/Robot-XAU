@@ -171,6 +171,85 @@ class TelegramNotifier:
             logger.error("Failed sending trade-closed Telegram notice: %s", exc)
             return False
 
+    def format_proposal_message(self, signal: TradeSignal, reasoning: str = "") -> str:
+        badge = "🟢 <b>BUY (BELI)</b>" if signal.decision == Direction.BUY else "🔴 <b>SELL (JUAL)</b>"
+        bar = _confidence_bar(signal.final_confidence)
+        lines = [
+            f"🛡️ <b>PROPOSAL ENTRY (CO-PILOT) — {html.escape(signal.symbol)}</b>",
+            "━━━━━━━━━━━━━━━━━━━━━━",
+            f"📌 Usulan : {badge}  |  Keyakinan: <b>{signal.final_confidence:.1f}%</b> <code>[{bar}]</code>",
+            f"⏱ TF : <code>{signal.timeframe}</code> | Harga: <b>{signal.current_price:.2f}</b>",
+            "⏸ Status : <b>MENUNGGU IZIN ANDA</b> (MT5 EA belum masuk sebelum Anda setujui)",
+        ]
+        rl = signal.risk_levels
+        if rl:
+            lines.extend(
+                [
+                    "",
+                    "💼 <b>RENCANA ENTRY, SL &amp; TP</b>",
+                    f"• Entry : <code>{rl.entry:.2f}</code> | SL: <code>{rl.stop_loss:.2f}</code>",
+                    f"• TP1 : <code>{rl.tp1:.2f}</code> | TP2: <code>{rl.tp2:.2f}</code> | TP3: <code>{rl.tp3:.2f}</code>",
+                    f"• Support / Resistance : <code>{rl.support_level:.2f}</code> / <code>{rl.resistance_level:.2f}</code>",
+                ]
+            )
+        if reasoning:
+            lines.extend(["", reasoning])
+        lines.extend(
+            [
+                "",
+                "💬 <i>Tekan tombol di bawah untuk mengizinkan/menolak, atau langsung ketik pertanyaan Anda (misal: 'aman buy?', 'kenapa buy sekarang?').</i>",
+            ]
+        )
+        return "\n".join(lines)
+
+    def send_proposal(
+        self,
+        signal: TradeSignal,
+        reasoning: str = "",
+        force: bool = False,
+        has_open_position: bool = False,
+    ) -> bool:
+        """Send an interactive entry proposal awaiting Chief Trader approval."""
+        if not self.config.telegram_enabled or not self.config.telegram_bot_token or not self.config.telegram_chat_id:
+            return False
+        if not self.should_send(signal, force=force, has_open_position=has_open_position):
+            return False
+
+        text = self.format_proposal_message(signal, reasoning=reasoning)
+        url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage"
+        action_lbl = f"✅ IZINKAN {signal.decision.value} SEKARANG"
+        payload = {
+            "chat_id": self.config.telegram_chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "reply_markup": {
+                "inline_keyboard": [
+                    [
+                        {"text": action_lbl, "callback_data": f"approve:{signal.signal_id}"},
+                        {"text": "❌ SKIP / TOLAK", "callback_data": f"reject:{signal.signal_id}"},
+                    ],
+                    [
+                        {"text": "💬 Diskusi & Analisa", "callback_data": "cmd:discuss"},
+                        {"text": "🔍 Scan Ulang", "callback_data": "cmd:scan"},
+                    ],
+                ]
+            },
+        }
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+            if resp.status_code == 200:
+                self._last_sent_time = datetime.now(timezone.utc)
+                self._last_sent_decision = signal.decision
+                self._last_sent_conf = signal.final_confidence
+                logger.info("Sent Co-Pilot entry proposal %s to Telegram.", signal.signal_id)
+                return True
+            logger.error("Telegram proposal API error %s: %s", resp.status_code, resp.text)
+            return False
+        except Exception as exc:
+            logger.error("Failed sending Telegram proposal: %s", exc)
+            return False
+
     def send_signal(self, signal: TradeSignal, force: bool = False, has_open_position: bool = False) -> bool:
         if not self.config.telegram_enabled:
             logger.debug("Telegram disabled in configuration; skipping delivery.")

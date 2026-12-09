@@ -76,6 +76,7 @@ class TradingConfig:
     # Confidence & Risk Settings (Sniper >= 70% default for Auto-Trade & Telegram)
     min_signal_confidence: float = field(default_factory=lambda: _env_float("MIN_SIGNAL_CONFIDENCE", 55.0))
     auto_trade_min_confidence: float = field(default_factory=lambda: _env_float("AUTO_TRADE_MIN_CONFIDENCE", 70.0))
+    require_user_approval: bool = field(default_factory=lambda: _env_bool("REQUIRE_USER_APPROVAL", True))
     sniper_min_agreeing_robots: int = field(default_factory=lambda: _env_int("SNIPER_MIN_AGREEING_ROBOTS", 2))
     sniper_min_agreeing_weight: float = field(default_factory=lambda: _env_float("SNIPER_MIN_AGREEING_WEIGHT", 0.30))
     min_risk_reward: float = field(default_factory=lambda: _env_float("MIN_RISK_REWARD", 1.2))

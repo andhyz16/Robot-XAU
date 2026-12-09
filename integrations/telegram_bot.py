@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_MENU_COMMANDS = [
     {"command": "menu", "description": "Buka menu tombol cepat"},
+    {"command": "diskusi", "description": "Diskusi & tanya kondisi pasar ke 9 robot"},
     {"command": "scan", "description": "Analisa pasar XAUUSD sekarang"},
     {"command": "status", "description": "Ringkasan status sistem & AI"},
     {"command": "mt5", "description": "Saldo, equity & posisi terbuka MT5"},
@@ -24,6 +25,7 @@ TELEGRAM_MENU_COMMANDS = [
     {"command": "news", "description": "Jadwal berita USD & News Filter"},
     {"command": "audit", "description": "Audit akurasi & ranking tiap robot"},
     {"command": "robots", "description": "Atur aktif/nonaktif tiap robot"},
+    {"command": "copilot", "description": "Pindah Mode Co-Pilot (Minta Izin) / Full-Auto"},
     {"command": "mode", "description": "Pindah mode Scalping (M5) / Intraday (M15)"},
     {"command": "pause", "description": "Rem darurat: jeda Auto-Trade MT5"},
     {"command": "resume", "description": "Aktifkan kembali Auto-Trade MT5"},
@@ -83,11 +85,17 @@ class TelegramBotController:
 
     def build_main_keyboard(self) -> Dict[str, Any]:
         paused = getattr(self.orchestrator, "auto_trade_paused", False)
+        copilot = getattr(self.orchestrator, "require_user_approval", True)
         is_scalp = self.config.trading_mode == "scalping"
         mode_btn = (
             {"text": "📊 Pindah ke Intraday (M15)", "callback_data": "mode:intraday"}
             if is_scalp
             else {"text": "⚡ Pindah ke Scalping (M5)", "callback_data": "mode:scalping"}
+        )
+        copilot_btn = (
+            {"text": "🛡️ Co-Pilot: ON (Minta Izin)", "callback_data": "copilot:off"}
+            if copilot
+            else {"text": "🤖 Full-Auto: ON", "callback_data": "copilot:on"}
         )
         pause_btn = (
             {"text": "▶️ Aktifkan Auto-Trade", "callback_data": "cmd:resume"}
@@ -97,19 +105,23 @@ class TelegramBotController:
         return {
             "inline_keyboard": [
                 [
+                    {"text": "💬 Diskusi Tim Robot", "callback_data": "cmd:discuss"},
                     {"text": "🔍 Scan Pasar", "callback_data": "cmd:scan"},
+                ],
+                [
                     {"text": "📊 Status Sistem", "callback_data": "cmd:status"},
-                ],
-                [
                     {"text": "💰 Saldo & Posisi MT5", "callback_data": "cmd:mt5"},
+                ],
+                [
                     {"text": "📈 Rekap Profit", "callback_data": "cmd:rekap"},
-                ],
-                [
                     {"text": "📰 Jadwal News USD", "callback_data": "cmd:news"},
-                    {"text": "🏅 Audit Robot", "callback_data": "cmd:audit"},
                 ],
                 [
+                    {"text": "🏅 Audit Robot", "callback_data": "cmd:audit"},
                     {"text": "🤖 Atur Robot", "callback_data": "cmd:robots"},
+                ],
+                [
+                    copilot_btn,
                     {"text": "🧠 Train AI", "callback_data": "cmd:train"},
                 ],
                 [
@@ -167,14 +179,120 @@ class TelegramBotController:
     # --- Command Handlers ---
     def _cmd_menu(self, chat_id: Any) -> None:
         paused = getattr(self.orchestrator, "auto_trade_paused", False)
+        copilot = getattr(self.orchestrator, "require_user_approval", True)
         gate_txt = "⏸ <b>DIJEDA (PAUSE)</b>" if paused else "✅ <b>AKTIF</b>"
+        ctrl_txt = "🛡️ <b>CO-PILOT (Minta Izin Anda)</b>" if copilot else "🤖 <b>FULL-AUTO</b>"
         text = (
             "🏆 <b>MENU KONTROL — GOLD AI TRADING AGENT</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🎛 Kontrol Entry : {ctrl_txt}\n"
             f"🤖 Auto-Trade MT5 : {gate_txt}\n"
             f"📌 Simbol / TF : <code>{html.escape(self.config.symbol)}</code> ({self.config.primary_tf})\n\n"
-            "Pilih menu di bawah ini atau gunakan tombol <b>Menu</b> di kiri bawah:"
+            "💬 <i>Anda juga bisa langsung mengetik pertanyaan di chat ini (misal: 'kenapa belum entry?', 'aman buy sekarang?', 'kapan waktunya masuk?').</i>"
         )
+        self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
+
+    def _cmd_discuss(self, chat_id: Any, user_text: str = "diskusi") -> None:
+        res = self.orchestrator.advisor.answer_question(user_text)
+        action = res.get("action")
+        if action == "approve":
+            self._cmd_approve(chat_id, signal_id=None, force_override=False)
+            return
+        if action == "reject":
+            self._cmd_reject(chat_id, signal_id=None)
+            return
+        if action == "copilot_on":
+            self._cmd_copilot(chat_id, required=True)
+            return
+        if action == "copilot_off":
+            self._cmd_copilot(chat_id, required=False)
+            return
+        if action == "show_mt5":
+            self._cmd_mt5(chat_id)
+            return
+        if action == "show_news":
+            self._cmd_news(chat_id)
+            return
+
+        sig = res.get("signal")
+        kb = self.build_main_keyboard()
+        if sig is not None and sig.decision.value in ("BUY", "SELL"):
+            kb = {
+                "inline_keyboard": [
+                    [
+                        {"text": f"✅ IZINKAN {sig.decision.value}", "callback_data": f"approve:{sig.signal_id}"},
+                        {"text": "❌ SKIP / TOLAK", "callback_data": f"reject:{sig.signal_id}"},
+                    ],
+                    [
+                        {"text": "🔍 Scan Ulang", "callback_data": "cmd:scan"},
+                        {"text": "📋 Menu Utama", "callback_data": "cmd:menu"},
+                    ],
+                ]
+            }
+        self.send_text(chat_id, res.get("text", ""), reply_markup=kb)
+
+    def _cmd_approve(self, chat_id: Any, signal_id: Optional[str] = None, force_override: bool = False) -> None:
+        res = self.orchestrator.approve_entry(signal_id=signal_id, force_override=force_override)
+        if res.get("ok"):
+            sig = res["signal"]
+            text = (
+                f"✅ <b>IZIN ENTRY DITERIMA — {sig.decision.value} ({sig.final_confidence:.1f}%)</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"• Sinyal ID : <code>{sig.signal_id}</code>\n"
+                f"• Harga Acuan : <code>{sig.current_price:.2f}</code>\n"
+                "🚀 <b>Perintah sudah dikirim ke MT5 EA.</b> EA akan mengeksekusi dalam ≤ 5 detik!"
+            )
+            self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
+            return
+
+        if res.get("needs_override") and res.get("signal") is not None:
+            sig = res["signal"]
+            warn = html.escape(str(res.get("message", "Ada filter risiko aktif.")))
+            text = (
+                f"⚠️ <b>PERINGATAN TIM ROBOT SEBELUM {sig.decision.value}</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"• Sinyal saat ini : <b>{sig.decision.value} ({sig.final_confidence:.1f}%)</b>\n"
+                f"• Filter yang menahan : <i>{warn}</i>\n\n"
+                "Apakah Anda tetap ingin memaksa eksekusi, atau ikut saran robot untuk menunggu?"
+            )
+            kb = {
+                "inline_keyboard": [
+                    [
+                        {"text": f"⚡ Paksa Eksekusi {sig.decision.value}", "callback_data": f"force_approve:{sig.signal_id}"},
+                        {"text": "🛑 Ikut Robot (Tunggu)", "callback_data": f"reject:{sig.signal_id}"},
+                    ]
+                ]
+            }
+            self.send_text(chat_id, text, reply_markup=kb)
+            return
+
+        self.send_text(chat_id, f"ℹ️ {html.escape(str(res.get('message', 'Belum ada sinyal aktif.')))}", reply_markup=self.build_main_keyboard())
+
+    def _cmd_reject(self, chat_id: Any, signal_id: Optional[str] = None) -> None:
+        res = self.orchestrator.reject_entry(signal_id=signal_id, cooldown_minutes=15)
+        text = (
+            f"🛑 <b>ENTRY DITOLAK / DI-SKIP ({html.escape(str(res.get('direction', 'WAIT')))})</b>\n"
+            f"Baik Chief! Robot menahan entry selama <b>{res.get('cooldown_minutes', 15)} menit</b> sambil terus memantau peluang baru."
+        )
+        self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
+
+    def _cmd_copilot(self, chat_id: Any, required: Optional[bool] = None) -> None:
+        current = getattr(self.orchestrator, "require_user_approval", True)
+        target = (not current) if required is None else bool(required)
+        self.orchestrator.set_require_user_approval(target)
+        if target:
+            text = (
+                "🛡️ <b>MODE CO-PILOT AKTIF (KONTROL ENTRY DI ANDA)</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                "Setiap ada peluang kuat, 9 robot akan memberi penjelasan lengkap + tombol <b>Izinkan / Tolak</b> di Telegram.\n"
+                "<i>MT5 EA tidak akan entry sebelum Anda menyetujuinya.</i>"
+            )
+        else:
+            text = (
+                "🤖 <b>MODE FULL-AUTO AKTIF</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                "MT5 EA akan mengeksekusi otomatis saat seluruh syarat Sniper ≥ 70% terpenuhi."
+            )
         self.send_text(chat_id, text, reply_markup=self.build_main_keyboard())
 
     def _cmd_scan(self, chat_id: Any) -> None:
@@ -418,6 +536,20 @@ class TelegramBotController:
         cmd = command.strip().lower().split("@")[0]
         if cmd in ("/start", "/menu", "/help", "cmd:menu"):
             self._cmd_menu(chat_id)
+        elif cmd in ("/diskusi", "/tanya", "cmd:discuss"):
+            self._cmd_discuss(chat_id, "diskusi")
+        elif cmd in ("/copilot", "copilot:toggle"):
+            self._cmd_copilot(chat_id, required=None)
+        elif cmd == "copilot:on":
+            self._cmd_copilot(chat_id, required=True)
+        elif cmd == "copilot:off":
+            self._cmd_copilot(chat_id, required=False)
+        elif cmd.startswith("approve:"):
+            self._cmd_approve(chat_id, signal_id=cmd.split(":", 1)[1], force_override=False)
+        elif cmd.startswith("force_approve:"):
+            self._cmd_approve(chat_id, signal_id=cmd.split(":", 1)[1], force_override=True)
+        elif cmd.startswith("reject:"):
+            self._cmd_reject(chat_id, signal_id=cmd.split(":", 1)[1])
         elif cmd in ("/scan", "cmd:scan"):
             self._cmd_scan(chat_id)
         elif cmd in ("/status", "cmd:status"):
@@ -477,6 +609,9 @@ class TelegramBotController:
             if first_token.startswith("/"):
                 self.handle_command(chat_id, first_token)
                 return True
+            # Natural-language two-way discussion with the 9 robots
+            self._cmd_discuss(chat_id, text)
+            return True
 
         return False
 

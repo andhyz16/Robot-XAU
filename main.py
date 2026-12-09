@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 from datetime import datetime, timedelta, timezone
 import html
 import json
@@ -22,6 +23,7 @@ from core.data_provider import MarketDataProvider
 from core.models import Direction, TradeSignal
 from engine.consensus import ConsensusEngine
 from integrations.bridge_server import create_bridge_app
+from integrations.robot_advisor import RobotAdvisor
 from integrations.signal_store import SignalStore
 from integrations.telegram_bot import TelegramBotController
 from integrations.telegram_notifier import TelegramNotifier
@@ -96,12 +98,19 @@ class GoldTradingOrchestrator:
 
         self._scan_lock = threading.Lock()
         self.auto_trade_paused: bool = False
+        self.require_user_approval: bool = bool(config.require_user_approval)
         self.last_signal: Optional[TradeSignal] = None
+        self.pending_proposal: Optional[TradeSignal] = None
+        self._approved_signal: Optional[TradeSignal] = None
+        self._approved_until_utc: Optional[datetime] = None
+        self._rejected_direction: Optional[Direction] = None
+        self._rejected_until_utc: Optional[datetime] = None
         self.last_candles: List[Dict[str, Any]] = []
         self._train_state: Dict[str, Any] = {"running": False, "error": None, "last_result": None}
         self._last_retrain_attempt_utc: Optional[datetime] = None
         self._had_open_position: bool = False
         self._last_reported_close_ticket: int = 0
+        self.advisor = RobotAdvisor(self)
 
     def run_single_scan(
         self,
@@ -139,42 +148,84 @@ class GoldTradingOrchestrator:
                 votes.append(vote)
 
             signal = self.consensus.aggregate(context, votes)
+            now_utc = datetime.now(timezone.utc)
+
+            has_open = False
+            just_closed = False
+            if not offline_demo:
+                mt5_info = self.get_mt5_summary()
+                if mt5_info.get("connected"):
+                    open_cnt = int(mt5_info.get("open_count", 0))
+                    has_open = open_cnt > 0
+                    if has_open:
+                        self._had_open_position = True
+                        self._approved_signal = None
+                        self._approved_until_utc = None
+                    elif self._had_open_position:
+                        self._had_open_position = False
+                        just_closed = True
+                        self._rejected_direction = None
+                        self._rejected_until_utc = None
+
             if self.auto_trade_paused:
                 signal.auto_trade_allowed = False
                 pause_note = "Auto-Trade di-PAUSE manual via Telegram"
                 signal.blocked_reason = (
                     f"{pause_note} | {signal.blocked_reason}" if signal.blocked_reason else pause_note
                 )
+            elif self.require_user_approval:
+                # Co-Pilot Mode: Hold robot-ready entries until Chief Trader approves!
+                if (
+                    self._approved_signal is not None
+                    and self._approved_until_utc is not None
+                    and now_utc < self._approved_until_utc
+                    and not has_open
+                    and signal.decision == self._approved_signal.decision
+                ):
+                    signal.auto_trade_allowed = True
+                    signal.blocked_reason = ""
+                elif signal.auto_trade_allowed:
+                    if (
+                        self._rejected_direction == signal.decision
+                        and self._rejected_until_utc is not None
+                        and now_utc < self._rejected_until_utc
+                    ):
+                        signal.auto_trade_allowed = False
+                        signal.blocked_reason = "Ditolak/Skip oleh Anda (tunggu peluang baru)"
+                    else:
+                        self.pending_proposal = copy.deepcopy(signal)
+                        signal.auto_trade_allowed = False
+                        signal.blocked_reason = "Co-Pilot: Menunggu izin entry Anda di Telegram"
+
             self.last_signal = signal
             self.store.save_signal(signal)
 
             if notify:
-                has_open = False
-                just_closed = False
-                if not offline_demo:
-                    mt5_info = self.get_mt5_summary()
-                    if mt5_info.get("connected"):
-                        open_cnt = int(mt5_info.get("open_count", 0))
-                        has_open = open_cnt > 0
-                        if has_open:
-                            self._had_open_position = True
-                        elif self._had_open_position:
-                            # Previously had an open trade and now it closed (TP or SL hit!)
-                            self._had_open_position = False
-                            just_closed = True
-                            closed_deal = self.data_provider.get_last_closed_deal()
-                            if closed_deal and int(closed_deal.get("ticket", 0)) != self._last_reported_close_ticket:
-                                self._last_reported_close_ticket = int(closed_deal.get("ticket", 0))
-                                self.telegram.send_trade_closed_notice(closed_deal)
-                            self.telegram.reset_cooldown()
+                if just_closed:
+                    closed_deal = self.data_provider.get_last_closed_deal()
+                    if closed_deal and int(closed_deal.get("ticket", 0)) != self._last_reported_close_ticket:
+                        self._last_reported_close_ticket = int(closed_deal.get("ticket", 0))
+                        self.telegram.send_trade_closed_notice(closed_deal)
+                    self.telegram.reset_cooldown()
 
-                self.telegram.send_signal(
-                    signal,
-                    force=force_telegram,
-                    has_open_position=has_open,
-                )
+                if (
+                    self.require_user_approval
+                    and not self.auto_trade_paused
+                    and "Menunggu izin entry Anda" in signal.blocked_reason
+                ):
+                    self.telegram.send_proposal(
+                        signal,
+                        reasoning=self.advisor.format_proposal_reasoning(signal),
+                        force=force_telegram,
+                        has_open_position=has_open,
+                    )
+                else:
+                    self.telegram.send_signal(
+                        signal,
+                        force=force_telegram,
+                        has_open_position=has_open,
+                    )
                 if just_closed and signal.decision == Direction.WAIT:
-                    # Also deliver fresh post-close analysis summary right after TP/SL hit
                     logger.info("Trade closed; fresh market scan completed (%s %.1f%%).", signal.decision.value, signal.final_confidence)
 
             return signal
@@ -239,6 +290,75 @@ class GoldTradingOrchestrator:
                 "common_file": str(self.store.mt5_signal_file),
             },
         }
+
+    def approve_entry(self, signal_id: Optional[str] = None, force_override: bool = False) -> Dict[str, Any]:
+        """Chief Trader approves an entry proposal (or explicitly overrides in discussion) for MT5 execution."""
+        with self._scan_lock:
+            candidate = self.pending_proposal or self.last_signal
+            if candidate is None:
+                return {"ok": False, "message": "Belum ada sinyal analisa terbaru. Ketik /scan dulu."}
+            if signal_id and self.pending_proposal is not None and self.pending_proposal.signal_id != signal_id:
+                if self.last_signal is not None and self.last_signal.signal_id == signal_id:
+                    candidate = self.last_signal
+
+            if candidate.decision not in (Direction.BUY, Direction.SELL):
+                return {"ok": False, "message": "Sinyal saat ini masih WAIT (belum ada arah BUY/SELL)."}
+
+            # If blocked by technical/risk guard and user hasn't explicitly forced override
+            hard_blocks = [
+                b for b in (candidate.blocked_reason or "").split(" | ")
+                if b and "Menunggu izin entry Anda" not in b and "Ditolak/Skip" not in b
+            ]
+            if hard_blocks and not force_override:
+                return {
+                    "ok": False,
+                    "needs_override": True,
+                    "signal": candidate,
+                    "message": " | ".join(hard_blocks),
+                }
+
+            approved = copy.deepcopy(candidate)
+            now_utc = datetime.now(timezone.utc)
+            approved.signal_id = TradeSignal.new_id()
+            approved.timestamp_utc = now_utc.isoformat()
+            approved.epoch_utc = int(now_utc.timestamp())
+            approved.auto_trade_allowed = True
+            approved.blocked_reason = ""
+            approved.summary_text = f"[IZIN CHIEF TRADER] Eksekusi {approved.decision.value} ({approved.final_confidence:.1f}%)"
+
+            self.auto_trade_paused = False
+            self._rejected_direction = None
+            self._rejected_until_utc = None
+            self._approved_signal = approved
+            self._approved_until_utc = now_utc + timedelta(minutes=2)
+            self.pending_proposal = None
+            self.last_signal = approved
+            self.store.save_signal(approved)
+            logger.info("Chief Trader APPROVED %s (%s) -> sent to MT5 EA.", approved.decision.value, approved.signal_id)
+            return {"ok": True, "signal": approved}
+
+    def reject_entry(self, signal_id: Optional[str] = None, cooldown_minutes: int = 15) -> Dict[str, Any]:
+        """Chief Trader skips/rejects the current entry proposal."""
+        with self._scan_lock:
+            target = self.pending_proposal or self.last_signal
+            self.pending_proposal = None
+            self._approved_signal = None
+            self._approved_until_utc = None
+            if target is not None and target.decision in (Direction.BUY, Direction.SELL):
+                self._rejected_direction = target.decision
+                self._rejected_until_utc = datetime.now(timezone.utc) + timedelta(minutes=cooldown_minutes)
+                if self.last_signal is not None:
+                    self.last_signal.auto_trade_allowed = False
+                    self.last_signal.blocked_reason = f"Ditolak/Skip oleh Anda ({cooldown_minutes}m)"
+                    self.store.save_signal(self.last_signal)
+                return {"ok": True, "direction": target.decision.value, "cooldown_minutes": cooldown_minutes}
+            return {"ok": True, "direction": "WAIT", "cooldown_minutes": cooldown_minutes}
+
+    def set_require_user_approval(self, required: bool) -> Dict[str, Any]:
+        self.require_user_approval = bool(required)
+        if not self.require_user_approval:
+            self.pending_proposal = None
+        return {"require_user_approval": self.require_user_approval}
 
     def set_auto_trade_paused(self, paused: bool) -> Dict[str, Any]:
         self.auto_trade_paused = bool(paused)

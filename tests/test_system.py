@@ -549,6 +549,7 @@ def test_telegram_quiet_while_in_trade_and_tp_sl_close_notice(tmp_path: Path) ->
     cfg.telegram_chat_id = "999888777"
     cfg.telegram_min_confidence = 55.0
     cfg.telegram_silent_while_in_trade = True
+    cfg.require_user_approval = False
 
     notifier = TelegramNotifier(cfg)
 
@@ -776,6 +777,117 @@ def test_sniper_70_quorum_and_sideways_chop_guard(tmp_path: Path) -> None:
     assert sig_sniper.decision == Direction.BUY
     assert sig_sniper.final_confidence >= 70.0
     assert sig_sniper.auto_trade_allowed is True
+
+
+def test_copilot_approval_and_two_way_robot_discussion(tmp_path: Path) -> None:
+    from core.models import RiskLevels, TradeSignal
+    from integrations.telegram_bot import TelegramBotController
+
+    cfg = _make_test_config(tmp_path)
+    cfg.telegram_enabled = True
+    cfg.telegram_bot_token = "DUMMY_TOKEN"
+    cfg.telegram_chat_id = "999888777"
+    cfg.require_user_approval = True
+
+    orch = GoldTradingOrchestrator(cfg)
+    provider = MarketDataProvider(cfg)
+    mock_ctx = provider.get_market_context(bars=120, offline_demo=True)
+    orch.data_provider.get_market_context = lambda **kwargs: mock_ctx  # type: ignore
+
+    def _ready_signal() -> TradeSignal:
+        return TradeSignal(
+            signal_id="SIG-PROP-1",
+            timestamp_utc="2026-12-09T11:30:00+00:00",
+            epoch_utc=1796815800,
+            symbol="XAUUSD",
+            timeframe="M5",
+            decision=Direction.BUY,
+            buy_confidence=76.0,
+            sell_confidence=12.0,
+            neutral_confidence=12.0,
+            final_confidence=76.0,
+            composite_score=0.62,
+            auto_trade_allowed=True,
+            blocked_reason="",
+            data_source="unit_test",
+            current_price=3780.0,
+            spread_points=25.0,
+            risk_levels=RiskLevels(
+                entry=3780.2,
+                stop_loss=3769.2,
+                tp1=3791.2,
+                tp2=3796.2,
+                tp3=3804.2,
+                sl_distance=11.0,
+                tp1_rr=1.0,
+                tp2_rr=1.45,
+                tp3_rr=2.18,
+                atr_value=4.5,
+                support_level=3765.0,
+                resistance_level=3788.0,
+                notes="Sniper setup",
+            ),
+            votes=[
+                RobotVote("technical", "Robot Teknikal (MTF)", Direction.BUY, 0.78, 0.08, 0.14, 78.0, 0.72, True, False, "", "M5/M15/H1 Selaras"),
+                RobotVote("sr_price_action", "Robot S/R Price Action", Direction.BUY, 0.74, 0.10, 0.16, 74.0, 0.65, True, False, "", "Breakout Resistance"),
+            ],
+            summary_text="Sniper BUY 76%",
+        )
+
+    orch.consensus.aggregate = lambda ctx, votes: _ready_signal()  # type: ignore
+
+    proposals_sent: list = []
+    orch.telegram.send_proposal = lambda sig, reasoning="", force=False, has_open_position=False: (  # type: ignore
+        proposals_sent.append((sig.signal_id, reasoning)) or True
+    )
+
+    # 1. In Co-Pilot mode, scan holds auto_trade_allowed=False and sends Proposal to Telegram
+    sig1 = orch.run_single_scan(offline_demo=True, notify=True)
+    assert sig1.auto_trade_allowed is False
+    assert "Menunggu izin entry Anda" in sig1.blocked_reason
+    assert orch.pending_proposal is not None
+    assert len(proposals_sent) == 1
+    assert "ALASAN TIM ROBOT" in proposals_sent[0][1]
+
+    # 2. Setup TelegramBotController with mocked API calls
+    sent_msgs: list = []
+
+    class _FakeResp:
+        status_code = 200
+        text = "{}"
+        def json(self):
+            return {"ok": True}
+
+    def _fake_post(url: str, json: dict, timeout: int = 12):
+        sent_msgs.append((url, json))
+        return _FakeResp()
+
+    bot = TelegramBotController(cfg, orch, offline_demo=True, http_post=_fake_post)
+
+    # 3. Natural Indonesian Q&A: "kenapa belum entry?" & "kapan waktunya masuk?"
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "kenapa belum entry?"}}) is True
+    assert "PENJELASAN TIM ROBOT" in sent_msgs[-1][1]["text"]
+    assert "Skenario BUY Breakout" in sent_msgs[-1][1]["text"]
+
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "aman buy sekarang?"}}) is True
+    assert "EVALUASI RENCANA BUY" in sent_msgs[-1][1]["text"]
+
+    # 4. Chief Trader rejects via text ("jangan dulu") -> locks direction skip for 15m
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "jangan dulu"}}) is True
+    assert "ENTRY DITOLAK" in sent_msgs[-1][1]["text"]
+    sig_skipped = orch.run_single_scan(offline_demo=True, notify=True)
+    assert sig_skipped.auto_trade_allowed is False
+    assert "Ditolak/Skip" in sig_skipped.blocked_reason
+    assert len(proposals_sent) == 1  # No duplicate proposal spam during skip cooldown
+
+    # 5. Chief Trader approves via natural text ("izinkan entry") -> unlocks MT5 JSON immediately!
+    assert bot.handle_update({"message": {"chat": {"id": 999888777}, "text": "izinkan entry"}}) is True
+    assert "IZIN ENTRY DITERIMA" in sent_msgs[-1][1]["text"]
+    mt5_payload = orch.store.get_latest_mt5_payload()
+    assert mt5_payload is not None
+    assert mt5_payload["auto_trade_allowed"] == 1
+    assert mt5_payload["decision"] == "BUY"
+
 
 
 
