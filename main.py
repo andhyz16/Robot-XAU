@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import html
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 import threading
 from typing import Any, Dict, List, Optional
@@ -16,7 +17,7 @@ import uvicorn
 
 from ai.backtester import backtest_neural_network
 from ai.trainer import train_with_champion_challenger
-from config import TradingConfig, load_config
+from config import BASE_DIR, TradingConfig, load_config
 from core.data_provider import MarketDataProvider
 from core.models import Direction, TradeSignal
 from engine.consensus import ConsensusEngine
@@ -40,11 +41,35 @@ logger = logging.getLogger("gold_ai")
 
 def _configure_logging(level_name: str) -> None:
     level = getattr(logging, level_name.upper(), logging.INFO)
+    log_dir = BASE_DIR / "artifacts"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "gold_ai.log"
+
+    handlers: List[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    try:
+        handlers.append(
+            RotatingFileHandler(
+                log_file,
+                maxBytes=3 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+        )
+    except OSError:
+        pass
+
     logging.basicConfig(
         level=level,
         format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=handlers,
+        force=True,
     )
+    # Keep CPU & RAM gentle on Windows VPS running MT5 + multiple AI agents
+    try:
+        torch.set_num_threads(2)
+    except Exception:
+        pass
 
 
 class GoldTradingOrchestrator:
@@ -539,6 +564,9 @@ def run_live_daemon(orchestrator: GoldTradingOrchestrator, offline_demo: bool = 
             port=orchestrator.config.bridge_port,
             log_level="warning",
         )
+    except Exception as exc:
+        logger.exception("Bridge server exited unexpectedly: %s", exc)
+        raise
     finally:
         stop_event.set()
         tg_bot.stop()
